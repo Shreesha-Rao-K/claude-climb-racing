@@ -1,31 +1,90 @@
+<div align="center">
+
 # Claude Climb Racing
 
-A physics-driven 2D hill climbing racing game built for the browser with **Vite**, **TypeScript**, **Planck.js (Box2D)**, and high-DPI procedural **Canvas2D** rendering.
+**A physics-driven 2D hill climbing racing game for the browser — built with TypeScript, Vite, Planck.js (Box2D), and procedural high-DPI Canvas2D graphics.**
 
-> **100% ad-free fan-made web clone** with local `localStorage` persistence, soundtrack integration, and responsive desktop/touch support.
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Vite](https://img.shields.io/badge/Vite-6.2-646CFF?logo=vite&logoColor=white)](https://vitejs.dev/)
+[![Physics](https://img.shields.io/badge/Physics-Planck.js%20(Box2D)-E34F26)](https://piqnt.com/planck.js/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22C55E.svg)](./LICENSE)
+[![Ad-Free](https://img.shields.io/badge/Ads-None-0EA5E9)](./SECURITY.md)
+[![Git SHA-256](https://img.shields.io/badge/Git-SHA--256-1E293B?logo=git&logoColor=white)](./SECURITY.md)
+
+<img src="docs/screenshots/gameplay-bridge.png" alt="Claude Climb Racing gameplay crossing a flexing wooden suspension bridge" width="900" />
+
+</div>
+
+---
+
+## About
+
+**Claude Climb Racing** is an ad-free, open-source, browser-based physics racer inspired by classic 2D side-scrolling hill climbers. Every vehicle, terrain biome, suspension bridge, particle effect, icon, and HUD gauge is rendered procedurally on HTML5 Canvas2D and driven by a fixed-timestep **Box2D (Planck.js)** simulation.
+
+There are no accounts, no ads, no trackers, and no backend required — progress, upgrades, best distances, customization unlocks, and settings are saved locally in your browser via `localStorage`.
+
+---
+
+## Screenshots
+
+| Title Screen | Vehicle Garage |
+| :---: | :---: |
+| <img src="docs/screenshots/splash.png" alt="Claude Climb Racing title screen" width="440" /> | <img src="docs/screenshots/menu-vehicle.png" alt="Vehicle carousel in the garage" width="440" /> |
+
+| Tune Upgrades | Nitro Boost Gameplay |
+| :---: | :---: |
+| <img src="docs/screenshots/menu-tune.png" alt="Per-vehicle upgrade cards" width="440" /> | <img src="docs/screenshots/gameplay-nitro.png" alt="Nitro boost active with glowing pedal and gauges" width="440" /> |
+
+| Live Polaroid Crash Snapshot | Suspension Bridge Crossing |
+| :---: | :---: |
+| <img src="docs/screenshots/gameover-polaroid.png" alt="Game over screen with live Polaroid snapshot" width="440" /> | <img src="docs/screenshots/gameplay-bridge.png" alt="Crossing a flexing wooden rope suspension bridge" width="440" /> |
+
+---
 
 ## Features
 
-- **Real Box2D Physics (Planck.js)**
-  - Fixed `60 Hz` substepped simulation with spring-damped `WheelJoint` suspension, mid-air pitch control, bobbing driver head joint (`DRIVER DOWN` neck-snap detection), and 4-node Verlet whip antenna.
-  - **Flexing wooden rope suspension bridges** built from dynamic chained planks (`RevoluteJoint`) spanning deep canyons in Countryside, Seasons, and Arctic.
-  - Fuel bar displaying live distance in meters to the next fuel can.
-- **4 Playable Vehicles**
-  - **Hill Climber** (starter open-top Jeep)
-  - **Super Hill Climber** (roll-cage off-roader, `10` coins)
-  - **Motocross Bike** (nimble stunt bike, `75,000` coins)
-  - **Automobile** (vintage brass-wheeled carriage, `175,000` coins)
-- **5 Playable Stages**
-  - **Countryside** (unlocked), **Desert** (`15,000`), **Arctic** (`35,000`), **Seasons** (`50,000`, cycling Spring → Summer → Autumn → Winter), and low-gravity **Moon** (`100,000`), plus locked blueprint teasers.
-- **Full Garage & Meta Systems**
-  - Title/splash screen with explicit **PLAY** button to unlock browser audio autoplay and start the menu theme.
-  - Bottom 5-tab bar: `SHOP` (ad-free coin/gem/paint exchange + daily supply crate), `STAGE`, `VEHICLE`, `TUNE` (`Engine`, `Suspension`, `Tires`, `4WD` per-vehicle upgrades with detail popups), and `START`.
-  - **5 Consumable Boosters** (`Nitro`, `Turbo Charger`, `Fuel Boost`, `Spiked Tires`, `Parachute`).
-  - **Daily Missions** with an animated **Red Toolbox** reward reveal (`45,000` coins, `100` gems, `1` paint token).
-  - **Achievements** (2-column scrollable progress grid), **Customization** (Vehicle paints, Driver skins, riding Pets, and 6 Pedal skins), **Settings** (UUID Player ID, Music, Sounds, Draw Dirt, Pedals toggle, Reset Save).
-  - Live **Polaroid crash snapshot** card captured directly from the game canvas on `DRIVER DOWN` or `OUT OF FUEL`, plus optional gem-based **Second Chance** revival.
-- **Audio Engine**
-  - Crossfading menu theme (`public/audio/menu-theme.mp3`) and gameplay theme (`public/audio/main-theme.mp3`), plus synthesized Web Audio engine purr/rev modulated by RPM and vehicle type, Nitro roar, coin streak chimes, fuel refill, low-fuel double beep, suspension thuds, bridge creaks, stunts, neck snap, shutter, and toolbox fanfare.
+### Real Box2D Physics
+- Fixed **60 Hz** simulation powered by **Planck.js** (`WheelJoint` suspension, beveled chassis colliders, spring-damped driver head with neck-snap `DRIVER DOWN` detection, and a 4-node Verlet whip antenna).
+- **Dynamic rope suspension bridges** built from chained rigid-body wooden planks (`RevoluteJoint`) anchored across vertical canyons in Countryside, Seasons, and Arctic.
+- Separate ground-driving torque and crisp mid-air pitch control for **Air Time**, **Flip**, **Backflip**, and **Neck Flip** stunts.
+- Live **fuel bar distance indicator** showing exact meters to the next fuel jerrycan.
+- **Grounded spawns** and smooth Catmull-Rom / Hermite streaming terrain with automatic chunk cleanup.
+
+### Vehicles
+
+| Vehicle | Unlock Cost | Fuel | Power | Notes |
+| --- | ---: | ---: | ---: | --- |
+| **Hill Climber** | Free | 40 | 74 | Classic open-top starter Jeep with whipping antenna |
+| **Super Hill Climber** | 10 coins | 40 | 86 | Roll-cage off-roader with knobby tires and higher grip |
+| **Motocross Bike** | 75,000 coins | 40 | 90 | Lightweight stunt bike tuned for fast flips and air control |
+| **Automobile** | 175,000 coins | 40 | 97 | Vintage high-speed carriage with brass spoked wheels |
+
+### Stages
+
+| Stage | Unlock Cost | Environment |
+| --- | ---: | --- |
+| **Countryside** | Free | Rolling hills, cratered soil, grass tufts, flexing wooden bridges |
+| **Desert** | 15,000 coins | Warm dunes, mesas, cacti, softer traction |
+| **Arctic** | 35,000 coins | Icy low-friction slopes, falling snow, suspension bridges |
+| **Seasons** | 50,000 coins | Dynamically cycles Spring → Summer → Autumn → Winter |
+| **Moon** | 100,000 coins | Low gravity, starry horizon with Earth, huge hang time and multi-flips |
+
+### Garage, Progression & Meta Systems
+- **Explicit PLAY Title Screen** — unlocks Web Audio and HTML5 `<audio>` cleanly so menu music plays right on entry.
+- **5-Tab Garage Navigation** — `SHOP` (ad-free in-game exchange + daily supply crate), `STAGE`, `VEHICLE`, `TUNE`, and `START`.
+- **Per-Vehicle Upgrades** — `Engine`, `Suspension`, `Tires`, and `4WD` / drivetrain with segmented level bars and detail popups.
+- **5 Consumable Boosters** — `Nitro Booster`, `Turbo Charger`, `Fuel Boost`, `Spiked Tires`, and `Parachute`.
+- **Daily Missions** — rotating 3-card checkered board with an animated **Red Toolbox** reward reveal (`45,000` coins, `100` gems, `1` paint token).
+- **Achievements** — scrollable 2-column progress grid tracking flips, backflips, air time, coins, maxed vehicles, and unlocked stages.
+- **Customization** — unlock and equip **Vehicle Paints**, **Driver Skins**, riding **Pets** (Beagle, Squirrel, Black Cat, Rubber Duck, Tabby Cat), and **6 Pedal Skins**.
+- **Polaroid Crash Snapshot & Second Chance** — captures the actual live crash frame into a tilted Polaroid card on Game Over, with an optional gem-based Second Chance revival.
+- **Settings** — persistent UUID Player ID, Language, **Music**, **Sounds**, **Draw Dirt**, **Pedals** visibility toggle, About dialog, and 2-step Save Reset.
+
+### Audio Engine
+- Crossfading **Menu Theme** (`public/audio/menu-theme.mp3`) and **Gameplay Theme** (`public/audio/main-theme.mp3`) with ducking on pause and crash.
+- Synthesized **Web Audio SFX**: RPM-linked engine audio tailored per vehicle, Nitro jet roar, rising-pitch coin streaks, gem sparkles, fuel refill, low-fuel warning beep, suspension landing thuds, bridge plank creaks, stunt fanfares, neck snap, Polaroid shutter, UI clicks, upgrade wrench, and toolbox fanfare.
+
+---
 
 ## Controls
 
@@ -33,48 +92,106 @@ A physics-driven 2D hill climbing racing game built for the browser with **Vite*
 | --- | --- | --- |
 | Gas (nose up in air) | `→` / `D` / `W` | **GAS** pedal (bottom right) |
 | Brake (nose down in air) | `←` / `A` / `S` | **BRAKE** pedal (bottom left) |
-| Nitro Booster | `Shift` / `Space` | Angled blue **Nitro** bottle |
-| Pause / Resume | `P` / `Esc` | Two-bar button (top right) |
-| Restart on Game Over | `R` / `Enter` | **RETRY** button |
+| Nitro Booster | `Shift` / `Space` | Blue **Nitro** bottle |
+| Pause / Resume | `P` / `Esc` | Pause icon (top right) |
+| Quick Restart (Game Over) | `R` / `Enter` | **RETRY** button |
 
-## Local Development
+> On desktop, you can hide the on-screen pedals anytime via **Settings → Pedals**.
+
+---
+
+## Getting Started
+
+### Prerequisites
+- **Node.js** 18+ and **npm**
+- **Git** 2.29+ (this repository uses the **SHA-256** object format)
+
+### Run Locally
 
 ```bash
+git clone https://github.com/Shreesha-Rao-K/claude-climb-racing.git
+cd claude-climb-racing
 npm install
 npm run dev
 ```
 
-Build and preview the production bundle:
+Open the local URL printed by Vite (default `http://localhost:5173`).
+
+### Build & Preview
 
 ```bash
 npm run build
 npm run preview
 ```
 
-## Testing
+### Scripts & Testing
 
-```bash
-# Typecheck
-npm run typecheck
+| Command | Description |
+| --- | --- |
+| `npm run dev` | Start the Vite development server |
+| `npm run typecheck` | Run TypeScript typechecking (`tsc --noEmit`) |
+| `npm run build` | Typecheck and build production bundle into `dist/` |
+| `npm run preview` | Serve the production build on `http://localhost:4173` |
+| `npm test` | Run Vitest unit tests & headless Planck.js physics smoke tests |
+| `python tests/e2e/verify_app.py` | Run Playwright E2E + visual checks against `dist/` *(requires Python Playwright)* |
 
-# Vitest unit & headless Planck.js physics smoke tests
-npm test
+---
 
-# Playwright end-to-end & visual verification (requires built dist/)
-python tests/e2e/verify_app.py
+## Project Structure
+
+```text
+├── docs/screenshots/       # Showcase screenshots for README
+├── public/audio/           # Menu and gameplay soundtrack MP3s
+├── src/
+│   ├── audio/              # Crossfading music + Web Audio SFX engine
+│   ├── core/               # Types, seeded RNG, versioned localStorage save
+│   ├── data/               # Vehicles, stages, boosters, missions, achievements, skins
+│   ├── game/               # Terrain, collectibles, stunts, input, progression, controller
+│   ├── physics/            # Planck.js world, terrain bodies, rope bridges, vehicle rigs
+│   ├── render/             # High-DPI Canvas2D scene, vehicles, HUD, Polaroid snapshot
+│   ├── styles/             # Responsive dark garage steel UI styling
+│   ├── ui/                 # Carousels, Tune, Shop, Missions, Achievements, Customize, Settings
+│   └── main.ts             # Splash screen, RAF loop, audio & input wiring
+├── tests/
+│   ├── unit/               # Vitest unit + headless physics smoke tests
+│   └── e2e/                # Playwright end-to-end verification script
+├── index.html
+├── tsconfig.json
+├── vercel.json
+└── vite.config.ts
 ```
 
-## Deploying to Vercel
+---
 
-1. Import `https://github.com/Shreesha-Rao-K/claude-climb-racing` in Vercel.
-2. Vercel auto-detects the Vite configuration via `vercel.json`:
-   - **Framework Preset**: `Vite`
-   - **Build Command**: `npm run build`
-   - **Output Directory**: `dist`
-3. Deploy — all assets (including `public/audio/*.mp3`) are served directly as static files with long-lived immutable audio caching.
+## Deployment (Vercel)
 
-## Repository Notes
+This repository includes a ready-to-use [`vercel.json`](./vercel.json) configured for Vite static hosting with immutable caching on `/audio/*`:
 
-- **Hash Format**: Initialized with Git **SHA-256** (`git init --object-format=sha256`).
-- **License**: Source code is licensed under the [MIT License](./LICENSE).
-- **Audio Attribution Notice**: The soundtrack MP3 files in `public/audio/` (`menu-theme.mp3` and `main-theme.mp3`) originate from *Hill Climb Racing* by **Fingersoft** and are excluded from the MIT code license. Replace them with your own royalty-free audio if redistributing commercially.
+- **Framework Preset**: `Vite`
+- **Build Command**: `npm run build`
+- **Output Directory**: `dist`
+
+Import the repository directly in [Vercel](https://vercel.com/new) and deploy.
+
+> **Note for SHA-256 repositories:** If your CI or Git provider integration does not yet support cloning SHA-256 GitHub repositories directly, deploy straight from a local checkout with:
+> ```bash
+> npx vercel --prod
+> ```
+
+---
+
+## Contributing
+
+Contributions, bug reports, and physics/visual improvements are welcome:
+
+1. Fork the repository and create a feature branch.
+2. Run `npm run typecheck`, `npm test`, and `npm run build` before opening a pull request.
+3. For security issues, please review [`SECURITY.md`](./SECURITY.md).
+
+---
+
+## License & Attribution
+
+- **Source Code**: Released under the [MIT License](./LICENSE) © 2026 [Shreesha-Rao-K](https://github.com/Shreesha-Rao-K).
+- **Audio Assets Disclaimer**: The soundtrack files in `public/audio/` (`menu-theme.mp3` and `main-theme.mp3`) are originally from *Hill Climb Racing* by **Fingersoft** and are **not** covered by the MIT License. They are excluded from redistribution rights — please replace them with your own royalty-free audio if hosting or redistributing commercially.
+- **Trademark Notice**: This is an unofficial fan-made project created for educational and demonstration purposes and is not affiliated with, endorsed by, or sponsored by Fingersoft.
