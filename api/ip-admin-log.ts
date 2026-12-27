@@ -19,7 +19,7 @@ import {
   sanitizeCsvCell,
   verifyAdminToken,
   type IpLogEntry,
-} from './_lib/ipLogStore';
+} from './_lib/ipLogStore.js';
 
 const BASE_STYLES = `
   * { box-sizing: border-box; }
@@ -230,12 +230,25 @@ function toCsv(entries: IpLogEntry[]): string {
   return [header, ...lines].join('\r\n');
 }
 
-function parseActionPayload(rawText: string, contentType: string): Record<string, string> {
+function parseActionPayload(
+  rawText: string,
+  contentType: string,
+  preParsedObj?: Record<string, unknown>
+): Record<string, string> {
   const out: Record<string, string> = {};
-  if (!rawText.trim()) return out;
-  if (contentType.toLowerCase().includes('application/json')) {
+  if (preParsedObj) {
+    for (const [k, v] of Object.entries(preParsedObj)) {
+      if (typeof v === 'string' && k !== '__proto__' && k !== 'constructor' && k !== 'prototype') {
+        out[k] = v;
+      }
+    }
+    return out;
+  }
+  const trimmed = rawText.trim();
+  if (!trimmed) return out;
+  if (contentType.toLowerCase().includes('application/json') || trimmed.startsWith('{')) {
     try {
-      const parsed: unknown = JSON.parse(rawText);
+      const parsed: unknown = JSON.parse(trimmed);
       if (parsed && typeof parsed === 'object') {
         for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
           if (typeof v === 'string' && k !== '__proto__' && k !== 'constructor' && k !== 'prototype') {
@@ -249,7 +262,7 @@ function parseActionPayload(rawText: string, contentType: string): Record<string
     return out;
   }
 
-  const params = new URLSearchParams(rawText);
+  const params = new URLSearchParams(trimmed);
   params.forEach((v, k) => {
     if (k !== '__proto__' && k !== 'constructor' && k !== 'prototype') {
       out[k] = v;
@@ -312,7 +325,7 @@ export default async function handler(
     }
 
     const contentType = getHeader(req.headers, 'content-type');
-    const fields = parseActionPayload(body.text, contentType);
+    const fields = parseActionPayload(body.text, contentType, body.parsedBody);
     const action = fields.action || 'login';
     const secure = isSecureRequest(req);
 

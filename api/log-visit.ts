@@ -8,7 +8,7 @@ import {
   readBoundedBody,
   sanitizePath,
   sanitizeText,
-} from './_lib/ipLogStore';
+} from './_lib/ipLogStore.js';
 
 export default async function handler(
   req: IncomingMessage,

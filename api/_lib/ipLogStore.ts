@@ -439,7 +439,10 @@ export function isSameOriginRequest(req: IncomingMessage): boolean {
 export async function readBoundedBody(
   req: IncomingMessage,
   maxBytes = MAX_BODY_BYTES
-): Promise<{ ok: true; text: string } | { ok: false; status: number }> {
+): Promise<
+  | { ok: true; text: string; parsedBody?: Record<string, unknown> }
+  | { ok: false; status: number }
+> {
   const contentLengthHeader = getHeader(req.headers, 'content-length');
   if (contentLengthHeader) {
     const len = Number(contentLengthHeader);
@@ -448,20 +451,26 @@ export async function readBoundedBody(
     }
   }
 
-  // Support pre-parsed body objects (e.g. if a runtime consumed the stream before calling handler)
+  // Support pre-parsed body objects (e.g. Vercel's Node runtime parses JSON and form-urlencoded bodies)
   const preParsed = (req as IncomingMessage & { body?: unknown }).body;
+  if (Buffer.isBuffer(preParsed)) {
+    if (preParsed.length > maxBytes) {
+      return { ok: false, status: 413 };
+    }
+    return { ok: true, text: preParsed.toString('utf8') };
+  }
   if (typeof preParsed === 'string') {
     if (Buffer.byteLength(preParsed, 'utf8') > maxBytes) {
       return { ok: false, status: 413 };
     }
     return { ok: true, text: preParsed };
   }
-  if (preParsed && typeof preParsed === 'object' && !Buffer.isBuffer(preParsed)) {
+  if (preParsed && typeof preParsed === 'object') {
     const text = JSON.stringify(preParsed);
     if (Buffer.byteLength(text, 'utf8') > maxBytes) {
       return { ok: false, status: 413 };
     }
-    return { ok: true, text };
+    return { ok: true, text, parsedBody: preParsed as Record<string, unknown> };
   }
 
   return await new Promise((resolvePromise) => {

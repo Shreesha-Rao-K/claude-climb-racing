@@ -8,6 +8,10 @@
       "destination": "/api/ip-admin-log"
     },
     {
+      "source": "/ip-admin-log/",
+      "destination": "/api/ip-admin-log"
+    },
+    {
       "source": "/((?!api/|assets/|audio/).*)",
       "destination": "/index.html"
     }
