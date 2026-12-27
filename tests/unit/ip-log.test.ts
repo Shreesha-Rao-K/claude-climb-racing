@@ -350,4 +350,65 @@ describe('Vercel IP logging store & handlers', () => {
     );
     expect(otherOk.statusCode).toBe(303);
   });
+
+  it('handles Referrer-Policy same-origin, Origin: null with Sec-Fetch-Site, and rejects cross-site form posts', async () => {
+    // Login page uses Referrer-Policy: same-origin so browsers send proper Origin/Referer on form POST
+    const pageRes = makeMockRes();
+    await adminLogHandler(makeMockReq({ method: 'GET', url: '/ip-admin-log' }), pageRes.res);
+    expect(pageRes.headers['referrer-policy']).toBe('same-origin');
+
+    // Origin: null with Sec-Fetch-Site: same-origin -> allowed (prevents false 403)
+    const sameOriginNull = makeMockRes();
+    await adminLogHandler(
+      makeMockReq({
+        method: 'POST',
+        url: '/ip-admin-log',
+        headers: {
+          host: 'app.vercel.app',
+          origin: 'null',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: 'action=login&token=super-secret-test-token-12345',
+      }),
+      sameOriginNull.res
+    );
+    expect(sameOriginNull.statusCode).toBe(303);
+
+    // Cross-site Origin: null or Sec-Fetch-Site: cross-site -> blocked with 403
+    const crossSite = makeMockRes();
+    await adminLogHandler(
+      makeMockReq({
+        method: 'POST',
+        url: '/ip-admin-log',
+        headers: {
+          host: 'app.vercel.app',
+          origin: 'null',
+          'sec-fetch-site': 'cross-site',
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: 'action=login&token=super-secret-test-token-12345',
+      }),
+      crossSite.res
+    );
+    expect(crossSite.statusCode).toBe(403);
+
+    // Matches host even when x-forwarded-host differs
+    const multiHost = makeMockRes();
+    await adminLogHandler(
+      makeMockReq({
+        method: 'POST',
+        url: '/ip-admin-log',
+        headers: {
+          host: 'custom.example.com',
+          'x-forwarded-host': 'internal.vercel.app',
+          origin: 'https://custom.example.com:443',
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: 'action=login&token=super-secret-test-token-12345',
+      }),
+      multiHost.res
+    );
+    expect(multiHost.statusCode).toBe(303);
+  });
 });

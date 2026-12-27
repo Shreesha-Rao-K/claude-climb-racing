@@ -409,7 +409,7 @@ export function applyAdminSecurityHeaders(res: ServerResponse, isHtml = false): 
   res.setHeader('X-Robots-Tag', 'noindex, nofollow');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Referrer-Policy', 'same-origin');
   if (isHtml) {
     res.setHeader(
       'Content-Security-Policy',
@@ -418,19 +418,43 @@ export function applyAdminSecurityHeaders(res: ServerResponse, isHtml = false): 
   }
 }
 
+function normalizeHost(raw: string): string {
+  const clean = raw.trim().toLowerCase();
+  if (clean.endsWith(':443')) return clean.slice(0, -4);
+  if (clean.endsWith(':80')) return clean.slice(0, -3);
+  return clean;
+}
+
 export function isSameOriginRequest(req: IncomingMessage): boolean {
-  const origin = getHeader(req.headers, 'origin');
+  const fetchSite = getHeader(req.headers, 'sec-fetch-site').trim().toLowerCase();
+  if (fetchSite === 'cross-site') return false;
+  if (fetchSite === 'same-origin') return true;
+
+  const candidates = new Set<string>();
+  for (const hdr of ['x-forwarded-host', 'host']) {
+    const raw = getHeader(req.headers, hdr);
+    if (!raw) continue;
+    for (const part of raw.split(',')) {
+      const norm = normalizeHost(part);
+      if (norm) candidates.add(norm);
+    }
+  }
+
+  const origin = getHeader(req.headers, 'origin').trim();
   if (!origin) return true;
-  const host = (
-    getHeader(req.headers, 'x-forwarded-host') || getHeader(req.headers, 'host')
-  )
-    .split(',')[0]
-    ?.trim()
-    .toLowerCase();
-  if (!host) return false;
+  if (origin.toLowerCase() === 'null') {
+    const referer = getHeader(req.headers, 'referer').trim();
+    if (!referer || candidates.size === 0) return false;
+    try {
+      return candidates.has(normalizeHost(new URL(referer).host));
+    } catch {
+      return false;
+    }
+  }
+  if (candidates.size === 0) return false;
   try {
     const parsed = new URL(origin);
-    return parsed.host.toLowerCase() === host;
+    return candidates.has(normalizeHost(parsed.host));
   } catch {
     return false;
   }
