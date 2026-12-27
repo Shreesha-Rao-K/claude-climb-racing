@@ -4,6 +4,10 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
+      "source": "/api/log-visit",
+      "destination": "/api/ip-admin-log?__log_visit=1"
+    },
+    {
       "source": "/ip-admin-log",
       "destination": "/api/ip-admin-log"
     },

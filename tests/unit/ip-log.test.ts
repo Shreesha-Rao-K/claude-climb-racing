@@ -14,8 +14,7 @@ import {
   sanitizeCsvCell,
   setIpLogStoreForTesting,
 } from '../../api/_lib/ipLogStore';
-import logVisitHandler from '../../api/log-visit';
-import adminLogHandler from '../../api/ip-admin-log';
+import adminLogHandler, { handleLogVisit as logVisitHandler } from '../../api/ip-admin-log';
 
 function makeMockReq(opts: {
   method?: string;

@@ -13,16 +13,12 @@ function ipLogDevPlugin(): Plugin {
 
       server.middlewares.use(async (req, res, next) => {
         const pathname = (req.url ?? '/').split('?')[0];
-        if (pathname === '/api/log-visit') {
-          try {
-            const mod = await server.ssrLoadModule('/api/log-visit.ts');
-            await mod.default(req, res);
-          } catch (err) {
-            next(err);
-          }
-          return;
-        }
-        if (pathname === '/ip-admin-log' || pathname === '/api/ip-admin-log') {
+        if (
+          pathname === '/api/log-visit' ||
+          pathname === '/ip-admin-log' ||
+          pathname === '/ip-admin-log/' ||
+          pathname === '/api/ip-admin-log'
+        ) {
           try {
             const mod = await server.ssrLoadModule('/api/ip-admin-log.ts');
             await mod.default(req, res);

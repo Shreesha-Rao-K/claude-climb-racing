@@ -15,12 +15,15 @@ export interface IpLogEntry {
 }
 
 export interface IpLogStore {
-  readonly mode: 'memory' | 'file';
+  readonly mode: 'memory' | 'file' | 'kv';
   readonly ephemeral: boolean;
   add(entry: Omit<IpLogEntry, 'id' | 'timestamp'>, nowMs?: number): IpLogEntry;
   list(nowMs?: number): IpLogEntry[];
   clear(): void;
   count(nowMs?: number): number;
+  addAsync?(entry: Omit<IpLogEntry, 'id' | 'timestamp'>, nowMs?: number): Promise<IpLogEntry>;
+  listAsync?(nowMs?: number): Promise<IpLogEntry[]>;
+  clearAsync?(): Promise<void>;
 }
 
 export const MAX_LOG_ENTRIES = 1000;
@@ -145,6 +148,124 @@ export function createFileIpLogStore(filePath = LOCAL_LOG_FILE): IpLogStore {
   };
 }
 
+const KV_KEY = 'ccr:ip_admin_log';
+
+function getKvConfig(): { url: string; token: string } | null {
+  const url = (
+    process.env.KV_REST_API_URL ||
+    process.env.UPSTASH_REDIS_REST_URL ||
+    ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  const token = (
+    process.env.KV_REST_API_TOKEN ||
+    process.env.UPSTASH_REDIS_REST_TOKEN ||
+    ''
+  ).trim();
+  if (!url || !token) return null;
+  return { url, token };
+}
+
+export function createKvIpLogStore(
+  url: string,
+  token: string,
+  fallback: IpLogStore = createInMemoryIpLogStore()
+): IpLogStore {
+  const baseUrl = url.replace(/\/+$/, '');
+  const authHeaders = {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+  };
+  const ttlSeconds = Math.floor(LOG_TTL_MS / 1000);
+
+  return {
+    mode: 'kv',
+    ephemeral: false,
+    add(partial, nowMs = Date.now()) {
+      return fallback.add(partial, nowMs);
+    },
+    list(nowMs = Date.now()) {
+      return fallback.list(nowMs);
+    },
+    clear() {
+      fallback.clear();
+    },
+    count(nowMs = Date.now()) {
+      return fallback.count(nowMs);
+    },
+    async addAsync(partial, nowMs = Date.now()) {
+      const entry = makeEntry(partial, nowMs);
+      fallback.add(partial, nowMs);
+      try {
+        const res = await fetch(`${baseUrl}/pipeline`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify([
+            ['LPUSH', KV_KEY, JSON.stringify(entry)],
+            ['LTRIM', KV_KEY, '0', String(MAX_LOG_ENTRIES - 1)],
+            ['EXPIRE', KV_KEY, String(ttlSeconds)],
+          ]),
+        });
+        if (!res.ok) {
+          throw new Error(`KV pipeline failed: ${res.status}`);
+        }
+      } catch {
+        // Keep in-memory fallback copy so warm instance still sees the entry
+      }
+      return entry;
+    },
+    async listAsync(nowMs = Date.now()) {
+      try {
+        const res = await fetch(`${baseUrl}/lrange/${KV_KEY}/0/${MAX_LOG_ENTRIES - 1}`, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) {
+          return fallback.list(nowMs);
+        }
+        const json = (await res.json()) as { result?: unknown };
+        if (!Array.isArray(json.result)) {
+          return fallback.list(nowMs);
+        }
+        const parsed: IpLogEntry[] = [];
+        for (const item of json.result) {
+          if (typeof item !== 'string') continue;
+          try {
+            const obj = JSON.parse(item) as IpLogEntry;
+            if (obj && typeof obj.ip === 'string' && typeof obj.timestamp === 'string') {
+              parsed.push(obj);
+            }
+          } catch {
+            // skip malformed record
+          }
+        }
+        // LPUSH stores newest first; pruneEntries expects chronological or handles both
+        const cutoff = nowMs - LOG_TTL_MS;
+        return parsed
+          .filter((e) => {
+            const t = Date.parse(e.timestamp);
+            return Number.isFinite(t) && t >= cutoff;
+          })
+          .slice(0, MAX_LOG_ENTRIES);
+      } catch {
+        return fallback.list(nowMs);
+      }
+    },
+    async clearAsync() {
+      fallback.clear();
+      try {
+        await fetch(`${baseUrl}/del/${KV_KEY}`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      } catch {
+        // ignore
+      }
+    },
+  };
+}
+
 let activeStore: IpLogStore | null = null;
 
 function shouldUseMemoryStore(): boolean {
@@ -157,9 +278,14 @@ function shouldUseMemoryStore(): boolean {
 
 export function getIpLogStore(): IpLogStore {
   if (!activeStore) {
-    activeStore = shouldUseMemoryStore()
-      ? createInMemoryIpLogStore()
-      : createFileIpLogStore(LOCAL_LOG_FILE);
+    const kv = getKvConfig();
+    if (kv) {
+      activeStore = createKvIpLogStore(kv.url, kv.token);
+    } else {
+      activeStore = shouldUseMemoryStore()
+        ? createInMemoryIpLogStore()
+        : createFileIpLogStore(LOCAL_LOG_FILE);
+    }
   }
   return activeStore;
 }

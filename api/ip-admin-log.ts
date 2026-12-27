@@ -11,12 +11,15 @@ import {
   getHeader,
   getIpLogStore,
   isLoginRateLimited,
+  isRateLimited,
   isRequestAuthenticated,
   isSameOriginRequest,
   isSecureRequest,
   readBoundedBody,
   recordFailedLogin,
   sanitizeCsvCell,
+  sanitizePath,
+  sanitizeText,
   verifyAdminToken,
   type IpLogEntry,
 } from './_lib/ipLogStore.js';
@@ -51,6 +54,11 @@ const BASE_STYLES = `
     font-size: 13px;
     margin: 12px 0 16px;
     line-height: 1.4;
+  }
+  .banner-ok {
+    background: rgba(46, 178, 76, 0.14);
+    border: 1px solid rgba(99, 220, 93, 0.45);
+    color: #9bf396;
   }
   .err {
     background: rgba(235, 64, 52, 0.16);
@@ -152,11 +160,14 @@ function renderLoginPage(errorMsg = ''): string {
   );
 }
 
-function renderDashboard(entries: IpLogEntry[], mode: 'memory' | 'file'): string {
+function renderDashboard(entries: IpLogEntry[], mode: 'memory' | 'file' | 'kv'): string {
+  const bannerClass = mode === 'kv' ? 'banner banner-ok' : 'banner';
   const bannerText =
-    mode === 'memory'
-      ? 'In-memory buffer mode on Vercel — resets on cold starts and is not shared across instances (max 1,000 entries, 30-day TTL).'
-      : 'Local dev file mode (.local/ip-admin-log.json, gitignored, max 1,000 entries, 30-day TTL).';
+    mode === 'kv'
+      ? 'Persistent Redis / Vercel KV storage active — logs persist across phones, PCs, regions, and cold starts (max 1,000 entries, 30-day TTL).'
+      : mode === 'memory'
+        ? 'In-memory mode (single Vercel function) — shared while warm, resets on cold starts/regions. Add free Upstash Redis (UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN or Vercel KV) for permanent cross-instance logs.'
+        : 'Local dev file mode (.local/ip-admin-log.json, gitignored, max 1,000 entries, 30-day TTL).';
 
   const rowsHtml =
     entries.length === 0
@@ -197,7 +208,7 @@ function renderDashboard(entries: IpLogEntry[], mode: 'memory' | 'file'): string
             </form>
           </div>
         </div>
-        <div class="banner">${escapeHtml(bannerText)}</div>
+        <div class="${bannerClass}">${escapeHtml(bannerText)}</div>
         <div class="table-wrap">
           <table>
             <thead>
@@ -293,10 +304,109 @@ function getFormatQuery(req: IncomingMessage): string {
   }
 }
 
+function isLogVisitRoute(req: IncomingMessage): boolean {
+  const rawUrl = req.url ?? '/';
+  try {
+    const parsed = new URL(rawUrl, 'http://localhost');
+    return (
+      parsed.pathname === '/api/log-visit' ||
+      parsed.searchParams.get('__log_visit') === '1'
+    );
+  } catch {
+    return rawUrl.startsWith('/api/log-visit') || rawUrl.includes('__log_visit=1');
+  }
+}
+
+export async function handleLogVisit(
+  req: IncomingMessage,
+  res: ServerResponse
+): Promise<void> {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+
+  if (req.method !== 'POST') {
+    res.statusCode = 405;
+    res.setHeader('Allow', 'POST');
+    res.end('Method Not Allowed');
+    return;
+  }
+
+  if (!isSameOriginRequest(req)) {
+    res.statusCode = 403;
+    res.end('Forbidden');
+    return;
+  }
+
+  const ip = getClientIp(req.headers, req.socket?.remoteAddress);
+  if (isRateLimited(ip)) {
+    res.statusCode = 429;
+    res.setHeader('Retry-After', '60');
+    res.end('Too Many Requests');
+    return;
+  }
+
+  const body = await readBoundedBody(req);
+  if (!body.ok) {
+    res.statusCode = body.status;
+    res.end(body.status === 413 ? 'Payload Too Large' : 'Bad Request');
+    return;
+  }
+
+  let path = '/';
+  let referer = getHeader(req.headers, 'referer');
+
+  if (body.parsedBody) {
+    if (typeof body.parsedBody.path === 'string') {
+      path = sanitizePath(body.parsedBody.path);
+    }
+    if (typeof body.parsedBody.referer === 'string' && body.parsedBody.referer.trim()) {
+      referer = sanitizeText(body.parsedBody.referer, 250);
+    }
+  } else if (body.text.trim()) {
+    try {
+      const parsed: unknown = JSON.parse(body.text);
+      if (parsed && typeof parsed === 'object') {
+        const obj = parsed as Record<string, unknown>;
+        if (typeof obj.path === 'string') {
+          path = sanitizePath(obj.path);
+        }
+        if (typeof obj.referer === 'string' && obj.referer.trim()) {
+          referer = sanitizeText(obj.referer, 250);
+        }
+      }
+    } catch {
+      // Tolerate non-JSON pings cleanly and keep default path '/'
+    }
+  }
+
+  const country = getHeader(req.headers, 'x-vercel-ip-country') || '-';
+  const region = getHeader(req.headers, 'x-vercel-ip-country-region') || '-';
+  const userAgent = getHeader(req.headers, 'user-agent') || '-';
+
+  const store = getIpLogStore();
+  const payload = { ip, path, country, region, userAgent, referer };
+  if (store.addAsync) {
+    await store.addAsync(payload);
+  } else {
+    store.add(payload);
+  }
+
+  res.statusCode = 204;
+  res.end();
+}
+
 export default async function handler(
   req: IncomingMessage,
   res: ServerResponse
 ): Promise<void> {
+  // Single serverless function serves BOTH /api/log-visit (via rewrite) and /ip-admin-log
+  // so in-memory logs are shared between visit logging and the admin dashboard while warm.
+  if (isLogVisitRoute(req)) {
+    await handleLogVisit(req, res);
+    return;
+  }
+
   const envToken = process.env.ADMIN_LOG_TOKEN?.trim() ?? '';
   if (!envToken) {
     applyAdminSecurityHeaders(res, true);
@@ -344,7 +454,11 @@ export default async function handler(
         res.end(JSON.stringify({ error: 'Unauthorized' }));
         return;
       }
-      store.clear();
+      if (store.clearAsync) {
+        await store.clearAsync();
+      } else {
+        store.clear();
+      }
       if (contentType.toLowerCase().includes('application/json')) {
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -414,7 +528,7 @@ export default async function handler(
     return;
   }
 
-  const entries = store.list();
+  const entries = store.listAsync ? await store.listAsync() : store.list();
 
   if (format === 'json') {
     applyAdminSecurityHeaders(res, false);
