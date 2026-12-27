@@ -80,6 +80,7 @@ export class GameController {
   private rig!: VehicleRig;
 
   private activeBoosters = new Set<BoosterId>();
+  private passiveBoostersPending = false;
   private accumulator = 0;
   private simTime = 0;
   private fuel = 40;
@@ -237,29 +238,41 @@ export class GameController {
     this.input.clearExternal();
   }
 
-  private consumePassiveBoosters(): void {
+  private preparePassiveBoosters(): void {
     this.activeBoosters.clear();
-    let changed = false;
+    this.passiveBoostersPending = false;
     for (const id of PASSIVE_BOOSTERS) {
       if ((this.save.boosters[id] ?? 0) > 0) {
-        this.save.boosters[id] -= 1;
         this.activeBoosters.add(id);
+        this.passiveBoostersPending = true;
+      }
+    }
+  }
+
+  private commitPassiveBoosters(): void {
+    if (!this.passiveBoostersPending) return;
+    this.passiveBoostersPending = false;
+    let changed = false;
+    for (const id of PASSIVE_BOOSTERS) {
+      if (this.activeBoosters.has(id) && (this.save.boosters[id] ?? 0) > 0) {
+        this.save.boosters[id] -= 1;
         changed = true;
       }
     }
     if (changed) this.emitSave();
   }
 
-  private rebuildWorld(consumeBoosters: boolean): void {
+  private rebuildWorld(equipBoosters: boolean): void {
     this.stage = STAGES_BY_ID[this.save.selectedStage] ?? STAGES_BY_ID.countryside;
     this.vehicleDef = VEHICLES_BY_ID[this.save.selectedVehicle] ?? VEHICLES_BY_ID.hill_climber;
     this.terrain = new TerrainGenerator(this.stage.id, this.runSeed);
     this.items = new ItemManager(this.terrain, this.runSeed);
 
-    if (consumeBoosters) {
-      this.consumePassiveBoosters();
+    if (equipBoosters) {
+      this.preparePassiveBoosters();
     } else {
       this.activeBoosters.clear();
+      this.passiveBoostersPending = false;
     }
 
     this.contacts = createEmptyContactEvents();
@@ -275,6 +288,8 @@ export class GameController {
     const groundFront = this.terrain.getHeight(spawnX + p.wheelBase * 0.5);
     const upgrades = this.save.vehicleUpgrades[this.vehicleDef.id] ?? [1, 1, 1, 1];
     const paint = this.save.custom.equipped.paint[this.vehicleDef.id] ?? 'classic_red';
+    const paintCustomized = Boolean(this.save.custom.equipped.paintCustomized?.[this.vehicleDef.id]);
+    const driverCustomized = Boolean(this.save.custom.equipped.driverCustomized);
 
     this.rig = new VehicleRig(
       this.world,
@@ -284,7 +299,9 @@ export class GameController {
       this.activeBoosters,
       {
         paint,
+        paintCustomized,
         driverSkin: this.save.custom.equipped.driver,
+        driverCustomized,
         pet: this.save.custom.equipped.pet,
       },
       spawnX,
@@ -294,7 +311,7 @@ export class GameController {
 
     // Pre-settle gently (no input) so tires rest solidly in equilibrium on frame 0.
     for (let i = 0; i < 12; i++) {
-      this.terrainPhysics.applyBridgeCables();
+      this.terrainPhysics.applyBridgeCables(0);
       this.world.step(FIXED_DT, VELOCITY_ITERS, POSITION_ITERS);
     }
     this.contacts.maxWheelImpact = 0;
@@ -342,6 +359,15 @@ export class GameController {
   }
 
   startRun(opts?: { stageId?: StageId; vehicleId?: VehicleId; seed?: number }): void {
+    // Persist progress from any abandoned active run so wallet coins & stats stay aligned.
+    if (
+      (this.mode === 'running' || this.mode === 'paused' || this.mode === 'second_chance') &&
+      !this.runFinalized &&
+      this.distance >= 1
+    ) {
+      this.endReason = this.endReason ?? 'quit';
+      this.finalizeRunStats();
+    }
     if (opts?.stageId && STAGES_BY_ID[opts.stageId]) {
       this.save.selectedStage = opts.stageId;
     }
@@ -422,7 +448,7 @@ export class GameController {
   }
 
   useSecondChance(): boolean {
-    if (!this.canUseSecondChance()) return false;
+    if (this.mode !== 'second_chance' || !this.canUseSecondChance()) return false;
     this.save.gems -= SECOND_CHANCE_GEM_COST;
     this.usedSecondChance = true;
     this.crashed = false;
@@ -439,6 +465,7 @@ export class GameController {
         ? bridge.startX - 2.0
         : bridge.endX + 2.0;
     }
+    this.terrainPhysics.updateStream(safeX);
     const safeGroundY = this.terrain.getHeight(safeX);
     this.rig.reviveAt(safeX, safeGroundY);
     this.contacts.frontWheelContacts = 0;
@@ -448,7 +475,7 @@ export class GameController {
     this.contacts.maxWheelImpact = 0;
 
     this.fuel = Math.max(this.fuel, this.maxFuel * 0.65);
-    this.stunts.reset(0);
+    this.stunts.resetAirState(0);
     this.emitSave();
     this.spawnFloatingText('SECOND CHANCE!', 'KEEP CLIMBING', undefined, undefined, '#8aff5a', '#1d3610', 1.05);
     this.setMode('running');
@@ -467,13 +494,12 @@ export class GameController {
     this.endReason = reason;
     this.crashFreezeTimer = CRASH_FREEZE_DURATION;
     this.nitroTimer = 0;
+    this.activeBoosters.delete('nitro');
     this.rig.setNitroActive(false);
 
     if (reason === 'driver_down') {
       this.rig.snapHead();
-      // Check Neck Flip on crash if car had significant rotation since takeoff.
-      const angleAbs = Math.abs(this.rig.getChassisCanvasAngle());
-      const nf = this.stunts.allowImmediateNeckFlip(angleAbs);
+      const nf = this.stunts.allowImmediateNeckFlip(this.rig.getChassisCanvasAngle());
       if (nf) {
         this.save.coins += nf.bonus;
         this.emitSave();
@@ -585,7 +611,7 @@ export class GameController {
     this.contacts.maxHeadImpact = 0;
     const prevAirborne = this.stunts.isAirborne();
 
-    this.terrainPhysics.applyBridgeCables();
+    this.terrainPhysics.applyBridgeCables(cPosBefore.x);
     this.rig.applyControls(
       inp,
       dt,
@@ -602,7 +628,7 @@ export class GameController {
     if (speed > 26) {
       const subDt = dt * 0.5;
       this.world.step(subDt, VELOCITY_ITERS, POSITION_ITERS);
-      this.terrainPhysics.applyBridgeCables();
+      this.terrainPhysics.applyBridgeCables(cPosBefore.x);
       this.world.step(subDt, VELOCITY_ITERS, POSITION_ITERS);
     } else {
       this.world.step(dt, VELOCITY_ITERS, POSITION_ITERS);
@@ -623,6 +649,9 @@ export class GameController {
     // Track distance & new best flag.
     if (cPos.x > this.distance && !this.crashed) {
       this.distance = cPos.x;
+      if (this.passiveBoostersPending && this.distance >= 2) {
+        this.commitPassiveBoosters();
+      }
       if (
         this.startBestDistance > 0 &&
         !this.newBestTriggered &&
@@ -664,13 +693,23 @@ export class GameController {
     }
     this.contacts.bridgeContacts.clear();
 
+    // Evaluate crash-level head contact once so Neck Flip never fires on upright grazes.
+    const headPosNow = this.rig.getHeadCanvasPos();
+    const surfYAtHead = this.terrain.getSurfaceY(headPosNow.x);
+    const headCrashImpact =
+      !this.crashed &&
+      this.contacts.headTouchedGround &&
+      (Math.abs(cAngle) > 1.25 ||
+        this.contacts.maxHeadImpact > 1.6 ||
+        headPosNow.y >= surfYAtHead - 0.55);
+
     // Update stunt detection.
     if (!this.crashed) {
       const stuntEvents = this.stunts.update(
         dt,
         bothAirborne,
         cAngle,
-        this.contacts.headTouchedGround
+        headCrashImpact
       );
       for (const se of stuntEvents) {
         this.save.coins += se.bonus;
@@ -686,13 +725,15 @@ export class GameController {
       }
     }
 
-    // Fuel consumption & low fuel warning.
+    // Fuel consumption & low fuel warning (subtle burn ramp past 400m keeps late stretches tense).
     if (!this.crashed) {
       const throttleLoad = inp.gas || inp.brake ? 0.92 : 0.36;
+      const distRamp = 1 + clamp((this.distance - 400) / 1400, 0, 0.45);
       const burn =
         throttleLoad *
         this.vehicleDef.physics.fuelBurnRate *
         this.rig.stats.fuelBurnMultiplier *
+        distRamp *
         dt;
       this.fuel = Math.max(0, this.fuel - burn);
 
@@ -770,15 +811,9 @@ export class GameController {
       if (collected.length > 0) this.emitSave();
     }
 
-    // Check DRIVER DOWN head collision.
-    if (!this.crashed && this.contacts.headTouchedGround) {
-      const inverted = Math.abs(cAngle) > 1.25;
-      const headPos = this.rig.getHeadCanvasPos();
-      const surfY = this.terrain.getSurfaceY(headPos.x);
-      const hardHit = this.contacts.maxHeadImpact > 1.6 || headPos.y >= surfY - 0.55;
-      if (inverted || hardHit) {
-        this.triggerCrash('driver_down');
-      }
+    // Check DRIVER DOWN head collision (uses exact same crash gate as Neck Flip).
+    if (headCrashImpact) {
+      this.triggerCrash('driver_down');
     }
     this.contacts.headTouchedGround = false;
 

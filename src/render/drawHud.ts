@@ -41,20 +41,21 @@ export function drawHud(
   }
 ): HudHitRects {
   const s = clamp(Math.min(w / 1280, h / 640), 0.62, 1.15);
-  const padX = Math.max(14, 24 * s);
-  const padY = Math.max(12, 20 * s);
+  const compact = w < 680;
+  const padX = compact ? 12 : Math.max(14, 24 * s);
+  const padY = compact ? 10 : Math.max(12, 20 * s);
 
   // ── Top-left: Fuel bar w/ live next-can distance, Coin counter, Gem counter ──
-  drawTopLeftStatus(ctx, padX, padY, s, hud, opts.time);
+  drawTopLeftStatus(ctx, w, padX, padY, s, hud, opts.time, compact);
 
   // ── Top-center: Star badge + segmented progress bar + current m + 1000m flag + best crown ──
-  drawTopProgressBar(ctx, w, padY, s, hud);
+  drawTopProgressBar(ctx, w, padX, padY, s, hud, compact);
 
   // ── Top-right: Crisp two-bar Pause button ──
   const pauseRect = drawPauseButton(ctx, w - padX, padY, s);
 
   // ── Bottom-center: Nitro bottle + RPM dial + BOOST dial ──
-  const nitroRect = drawBottomGauges(ctx, w, h, s, hud, opts.time);
+  const nitroRect = drawBottomGauges(ctx, w, h, s, hud, opts.time, compact);
 
   // ── Bottom-left / Bottom-right: Custom metallic 6-hole pedals ──
   let brakeRect: Rect = ZERO_RECT;
@@ -94,17 +95,19 @@ export function drawHud(
 
 function drawTopLeftStatus(
   ctx: CanvasRenderingContext2D,
+  w: number,
   padX: number,
   padY: number,
   s: number,
   hud: HudState,
-  time: number
+  time: number,
+  compact: boolean
 ): void {
-  const canSize = 44 * s;
-  const barX = padX + canSize * 1.15;
-  const barY = padY + 4 * s;
-  const barW = clamp(188 * s, 118, 220);
-  const barH = 30 * s;
+  const canSize = compact ? 30 : 44 * s;
+  const barX = padX + canSize * 1.18;
+  const barY = padY + (compact ? 6 : 4 * s);
+  const barW = compact ? clamp(w - barX - 78, 120, 210) : clamp(188 * s, 118, 220);
+  const barH = compact ? 22 : 30 * s;
 
   const fuelRatio = clamp(hud.fuelRatio, 0, 1);
   const isCritical = fuelRatio < 0.25;
@@ -160,15 +163,43 @@ function drawTopLeftStatus(
   // Live distance to next fuel can inside the bar (e.g. "24m", "60m" — exact match to 05_play_fuel_coins.jpg!)
   if (hud.nextFuelDist !== null && Number.isFinite(hud.nextFuelDist)) {
     const meters = Math.max(0, Math.round(hud.nextFuelDist));
+    const fuelTextSize = Math.round(compact ? 16 : 24 * s);
     drawStrokedText(ctx, `${meters}m`, barX + barW * 0.56, barY + barH * 0.53, {
-      font: `900 ${Math.round(24 * s)}px ${FONT_DISPLAY}`,
-      size: Math.round(24 * s),
+      font: `900 ${fuelTextSize}px ${FONT_DISPLAY}`,
+      size: fuelTextSize,
       fill: isCritical && blinkOn ? '#ffe8a3' : '#ffffff',
       stroke: INK,
-      lineWidth: Math.max(2.6, 3.6 * s),
+      lineWidth: Math.max(2.4, fuelTextSize * 0.16),
     });
   }
   ctx.restore();
+
+  if (compact) {
+    // Slim second row well below the progress bar's moving distance label (clean cyan gap on portrait 390x844)
+    const rowY = padY + 114;
+    const coinIconX = padX + 14;
+    drawCoinIcon(ctx, coinIconX, rowY, 13);
+    drawStrokedText(ctx, formatSpacedNumber(hud.coins), coinIconX + 20, rowY + 1, {
+      font: `900 20px ${FONT_DISPLAY}`,
+      size: 20,
+      fill: '#ffffff',
+      stroke: INK,
+      lineWidth: 3,
+      align: 'left',
+    });
+
+    const gemIconX = Math.max(coinIconX + 118, w * 0.42);
+    drawGemIcon(ctx, gemIconX, rowY, 24);
+    drawStrokedText(ctx, formatSpacedNumber(hud.gems), gemIconX + 20, rowY + 1, {
+      font: `900 20px ${FONT_DISPLAY}`,
+      size: 20,
+      fill: '#ffffff',
+      stroke: INK,
+      lineWidth: 3,
+      align: 'left',
+    });
+    return;
+  }
 
   // Coin counter row
   const coinY = barY + barH + 28 * s;
@@ -199,110 +230,130 @@ function drawTopLeftStatus(
 function drawTopProgressBar(
   ctx: CanvasRenderingContext2D,
   w: number,
+  padX: number,
   padY: number,
   s: number,
-  hud: HudState
+  hud: HudState,
+  compact: boolean
 ): void {
-  // Position neatly between left counters and top-right pause button
-  const leftClear = Math.max(245 * s, w * 0.24);
-  const rightClear = Math.max(195 * s, w * 0.22);
-  const barW = clamp(w - leftClear - rightClear, 180, 560 * s);
-  const barX = leftClear + (w - leftClear - rightClear - barW) * 0.5;
-  const barY = padY + 14 * s;
-  const barH = Math.max(5, 7 * s);
-
   const target = Math.max(1, hud.targetDistance || 1000);
   const ratio = clamp(hud.distance / target, 0, 1);
 
+  let barX: number;
+  let barY: number;
+  let barW: number;
+  let barH: number;
+  let labelScale = s;
+
+  if (compact) {
+    labelScale = 0.64;
+    barX = padX + 34;
+    barY = padY + 50;
+    barW = clamp(w - barX - 102, 110, 420);
+    barH = 6;
+  } else {
+    // Position neatly between left counters and top-right pause button without ever overflowing
+    const leftClear = Math.max(245 * s, w * 0.24);
+    const rightClear = Math.max(195 * s, w * 0.22);
+    const available = Math.max(96, w - leftClear - rightClear);
+    barW = Math.min(560 * s, available);
+    barX = leftClear + (w - leftClear - rightClear - barW) * 0.5;
+    barY = padY + 14 * s;
+    barH = Math.max(5, 7 * s);
+  }
+
   // Star target badge on left end
-  drawStarBadge(ctx, barX - 24 * s, barY + barH * 0.5 + 1 * s, 21 * s, hud.targetReached);
+  drawStarBadge(ctx, barX - 24 * labelScale, barY + barH * 0.5 + 1 * labelScale, 21 * labelScale, hud.targetReached);
 
   // Segmented track (5 segments like reference bar)
   const segCount = 5;
-  const gap = 3 * s;
+  const gap = 3 * labelScale;
   const segW = (barW - gap * (segCount - 1)) / segCount;
   ctx.save();
   for (let i = 0; i < segCount; i++) {
     const sx = barX + i * (segW + gap);
-    roundRectPath(ctx, sx, barY, segW, barH, 2.5 * s);
+    roundRectPath(ctx, sx, barY, segW, barH, 2.5 * labelScale);
     ctx.fillStyle = 'rgba(20, 32, 38, 0.35)';
     ctx.fill();
     ctx.strokeStyle = INK;
-    ctx.lineWidth = Math.max(1.2, 1.8 * s);
+    ctx.lineWidth = Math.max(1.2, 1.8 * labelScale);
     ctx.stroke();
 
     const segStart = i / segCount;
     const segEnd = (i + 1) / segCount;
     if (ratio > segStart) {
       const localFill = clamp((ratio - segStart) / (segEnd - segStart), 0, 1);
-      roundRectPath(ctx, sx, barY, segW * localFill, barH, 2.5 * s);
+      roundRectPath(ctx, sx, barY, segW * localFill, barH, 2.5 * labelScale);
       ctx.fillStyle = hud.targetReached ? '#4eff45' : '#40d5ff';
       ctx.fill();
     }
   }
   ctx.restore();
 
-  // Moving triangle marker + live current distance underneath
+  // Moving triangle marker + clamped live current distance underneath
   const markerX = barX + barW * ratio;
+  const distTextX = clamp(markerX, barX + 18 * labelScale, barX + barW - 18 * labelScale);
   ctx.save();
   ctx.fillStyle = '#ffffff';
   ctx.strokeStyle = INK;
-  ctx.lineWidth = Math.max(1.4, 2 * s);
+  ctx.lineWidth = Math.max(1.4, 2 * labelScale);
   ctx.beginPath();
-  ctx.moveTo(markerX, barY + barH + 2 * s);
-  ctx.lineTo(markerX - 6 * s, barY + barH + 13 * s);
-  ctx.lineTo(markerX + 6 * s, barY + barH + 13 * s);
+  ctx.moveTo(markerX, barY + barH + 2 * labelScale);
+  ctx.lineTo(markerX - 6 * labelScale, barY + barH + 13 * labelScale);
+  ctx.lineTo(markerX + 6 * labelScale, barY + barH + 13 * labelScale);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
   ctx.restore();
 
-  drawStrokedText(ctx, `${Math.max(0, Math.floor(hud.distance))}m`, markerX, barY + barH + 34 * s, {
-    font: `900 ${Math.round(30 * s)}px ${FONT_DISPLAY}`,
-    size: Math.round(30 * s),
+  const distFont = Math.round((compact ? 22 : 30) * (compact ? 0.85 : s));
+  drawStrokedText(ctx, `${Math.max(0, Math.floor(hud.distance))}m`, distTextX, barY + barH + (compact ? 24 : 34 * s), {
+    font: `900 ${distFont}px ${FONT_DISPLAY}`,
+    size: distFont,
     fill: '#ffffff',
     stroke: INK,
-    lineWidth: Math.max(2.8, 4 * s),
+    lineWidth: Math.max(2.6, distFont * 0.14),
   });
 
   // Red target pennant flag + 1000m label on right end
-  const flagX = barX + barW + 28 * s;
+  const flagX = barX + barW + (compact ? 12 : 28 * s);
   ctx.save();
   ctx.strokeStyle = INK;
-  ctx.lineWidth = Math.max(2, 2.6 * s);
+  ctx.lineWidth = Math.max(2, 2.6 * labelScale);
   ctx.beginPath();
-  ctx.moveTo(flagX, barY + 28 * s);
-  ctx.lineTo(flagX, barY - 2 * s);
+  ctx.moveTo(flagX, barY + 26 * labelScale);
+  ctx.lineTo(flagX, barY - 2 * labelScale);
   ctx.stroke();
 
   ctx.fillStyle = '#e53328';
   ctx.beginPath();
-  ctx.moveTo(flagX, barY - 2 * s);
-  ctx.lineTo(flagX + 24 * s, barY + 5 * s);
-  ctx.lineTo(flagX, barY + 13 * s);
+  ctx.moveTo(flagX, barY - 2 * labelScale);
+  ctx.lineTo(flagX + 22 * labelScale, barY + 5 * labelScale);
+  ctx.lineTo(flagX, barY + 13 * labelScale);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
   ctx.restore();
 
-  drawStrokedText(ctx, `${Math.round(target)}m`, flagX + 6 * s, barY + 18 * s, {
-    font: `900 ${Math.round(28 * s)}px ${FONT_DISPLAY}`,
-    size: Math.round(28 * s),
+  const targetFont = Math.round((compact ? 18 : 28) * (compact ? 0.9 : s));
+  drawStrokedText(ctx, `${Math.round(target)}m`, flagX + 6 * labelScale, barY + (compact ? 12 : 18 * s), {
+    font: `900 ${targetFont}px ${FONT_DISPLAY}`,
+    size: targetFont,
     fill: '#ffffff',
     stroke: INK,
-    lineWidth: Math.max(2.6, 3.8 * s),
+    lineWidth: Math.max(2.4, targetFont * 0.14),
     align: 'left',
   });
 
   // Gold crown best distance below target label
   if (hud.bestDistance > 0) {
-    drawCrownIcon(ctx, flagX + 6 * s, barY + 46 * s, 26 * s, 20 * s);
-    drawStrokedText(ctx, `${Math.round(hud.bestDistance)}m`, flagX + 18 * s, barY + 54 * s, {
-      font: `900 ${Math.round(28 * s)}px ${FONT_DISPLAY}`,
-      size: Math.round(28 * s),
+    drawCrownIcon(ctx, flagX + 6 * labelScale, barY + (compact ? 28 : 46 * s), 24 * labelScale, 18 * labelScale);
+    drawStrokedText(ctx, `${Math.round(hud.bestDistance)}m`, flagX + 18 * labelScale, barY + (compact ? 32 : 54 * s), {
+      font: `900 ${targetFont}px ${FONT_DISPLAY}`,
+      size: targetFont,
       fill: '#ffffff',
       stroke: INK,
-      lineWidth: Math.max(2.6, 3.8 * s),
+      lineWidth: Math.max(2.4, targetFont * 0.14),
       align: 'left',
     });
   }
@@ -345,13 +396,34 @@ function drawBottomGauges(
   h: number,
   s: number,
   hud: HudState,
-  time: number
+  time: number,
+  compact: boolean
 ): Rect {
-  const gaugeR = clamp(66 * s, 44, 74);
-  const gaugeY = h - gaugeR * 0.94 - 10 * s;
-  const gaugeGap = gaugeR * 2.52;
-  const rpmX = w * 0.5 - gaugeGap * 0.5;
-  const boostX = w * 0.5 + gaugeGap * 0.5;
+  const gaugeR = compact ? clamp(w * 0.11, 38, 50) : clamp(66 * s, 44, 74);
+  const gaugeY = compact ? h - 178 : h - gaugeR * 0.94 - 10 * s;
+  const nitroSize = compact ? clamp(w * 0.125, 44, 54) : clamp(76 * s, 50, 84);
+  const nitroY = compact ? gaugeY - 2 : h - nitroSize * 0.98 - 22 * s;
+
+  let rpmX: number;
+  let boostX: number;
+  let nitroX: number;
+  if (compact) {
+    // Center the [Nitro | RPM | BOOST] trio cleanly above the portrait pedal row with zero overlap
+    const nitroSlot = nitroSize * 1.12;
+    const nitroGap = 20;
+    const dialGap = 14;
+    const dialD = gaugeR * 2;
+    const totalW = nitroSlot + nitroGap + dialD + dialGap + dialD;
+    const startX = (w - totalW) * 0.5;
+    nitroX = startX + nitroSlot * 0.5;
+    rpmX = startX + nitroSlot + nitroGap + gaugeR;
+    boostX = rpmX + dialD + dialGap;
+  } else {
+    const gaugeGap = gaugeR * 2.52;
+    rpmX = w * 0.5 - gaugeGap * 0.5;
+    boostX = w * 0.5 + gaugeGap * 0.5;
+    nitroX = rpmX - gaugeR * 1.56;
+  }
 
   // Open-arc RPM gauge
   drawDialGauge(ctx, rpmX, gaugeY, gaugeR, hud.rpmNorm, 'RPM', false);
@@ -359,27 +431,25 @@ function drawBottomGauges(
   // Open-arc BOOST gauge (cyan highlight when nitro active!)
   drawDialGauge(ctx, boostX, gaugeY, gaugeR, hud.boostNorm, 'BOOST', hud.nitroActive);
 
-  // Angled blue Nitro Booster bottle to the left of RPM gauge (matches 05_play_fuel_coins.jpg!)
-  const nitroSize = clamp(76 * s, 50, 84);
-  const nitroX = rpmX - gaugeR * 1.56;
-  const nitroY = h - nitroSize * 0.98 - 22 * s;
+  // Angled blue Nitro Booster bottle to the left of RPM gauge
   const hasStock = hud.nitroCount > 0;
   const pulse = hasStock && !hud.nitroActive ? 1 + Math.sin(time * 4.2) * 0.03 : 1;
 
   drawNitroBottle(ctx, nitroX, nitroY, nitroSize * pulse, hud.nitroActive, hasStock);
 
   // Count badge on upper-right edge of bottle
+  const countFont = Math.round(compact ? 22 : 30 * s);
   drawStrokedText(
     ctx,
     String(Math.max(0, hud.nitroCount)),
     nitroX + nitroSize * 0.48,
     nitroY - nitroSize * 0.36,
     {
-      font: `900 ${Math.round(30 * s)}px ${FONT_DISPLAY}`,
-      size: Math.round(30 * s),
+      font: `900 ${countFont}px ${FONT_DISPLAY}`,
+      size: countFont,
       fill: hasStock ? '#ffffff' : '#d5e2eb',
       stroke: INK,
-      lineWidth: Math.max(2.8, 4 * s),
+      lineWidth: Math.max(2.6, countFont * 0.14),
     }
   );
 
@@ -550,15 +620,15 @@ function drawPedal(
   ctx.scale(pressScale, pressScale);
 
   if (skin === 'groove') {
-    drawGroovePedal(ctx, plateW, plateH, pressed);
+    drawGroovePedal(ctx, plateW, plateH, pressed, label, s);
   } else if (skin === 'racing') {
     drawRacingPedal(ctx, plateW, plateH, pressed, label, s);
   } else if (skin === 'dino_paw') {
-    drawDinoPedal(ctx, plateW, plateH, pressed);
+    drawDinoPedal(ctx, plateW, plateH, pressed, label, s);
   } else if (skin === 'tread') {
-    drawTreadPedal(ctx, plateW, plateH, pressed);
+    drawTreadPedal(ctx, plateW, plateH, pressed, label, s);
   } else if (skin === 'golden_harp') {
-    drawGoldenHarpPedal(ctx, plateW, plateH, pressed);
+    drawGoldenHarpPedal(ctx, plateW, plateH, pressed, label, s);
   } else {
     drawClassicSixHolePedal(ctx, plateW, plateH, pressed, label, s);
   }
@@ -647,9 +717,16 @@ function drawClassicSixHolePedal(
   ctx.fillText(label, 0, h * 0.28);
 }
 
-function drawGroovePedal(ctx: CanvasRenderingContext2D, w: number, h: number, pressed: boolean): void {
+function drawGroovePedal(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  pressed: boolean,
+  label: string,
+  s: number
+): void {
   const grad = ctx.createLinearGradient(0, -h * 0.5, 0, h * 0.5);
-  grad.addColorStop(0, pressed ? '#7ef0ff' : '#3ac2e8');
+  grad.addColorStop(0, pressed ? '#fff06b' : '#3ac2e8');
   grad.addColorStop(1, '#1d6c99');
   ctx.beginPath();
   ctx.ellipse(0, 0, w * 0.4, h * 0.5, 0, 0, Math.PI * 2);
@@ -657,19 +734,26 @@ function drawGroovePedal(ctx: CanvasRenderingContext2D, w: number, h: number, pr
   ctx.fill();
   ctx.shadowBlur = 0;
   ctx.strokeStyle = INK;
-  ctx.lineWidth = 3;
+  ctx.lineWidth = Math.max(2, 3 * s);
   ctx.stroke();
 
   // Three curved flip-flop slats
   for (let i = -1; i <= 1; i++) {
     ctx.strokeStyle = pressed ? '#9cff63' : '#1b2833';
-    ctx.lineWidth = 9;
+    ctx.lineWidth = Math.max(5, 8.5 * s);
     ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(-w * 0.2, i * h * 0.2);
-    ctx.quadraticCurveTo(0, i * h * 0.2 - 8, w * 0.2, i * h * 0.2);
+    ctx.moveTo(-w * 0.2, i * h * 0.17 - h * 0.08);
+    ctx.quadraticCurveTo(0, i * h * 0.17 - h * 0.08 - 7 * s, w * 0.2, i * h * 0.17 - h * 0.08);
     ctx.stroke();
   }
+  drawStrokedText(ctx, label, 0, h * 0.28, {
+    font: `900 ${Math.round(16 * s)}px ${FONT_DISPLAY}`,
+    size: Math.round(16 * s),
+    fill: '#ffffff',
+    stroke: INK,
+    lineWidth: Math.max(2.2, 3 * s),
+  });
 }
 
 function drawRacingPedal(
@@ -690,12 +774,12 @@ function drawRacingPedal(
   ctx.fill();
   ctx.shadowBlur = 0;
   ctx.strokeStyle = INK;
-  ctx.lineWidth = 3;
+  ctx.lineWidth = Math.max(2, 3 * s);
   ctx.stroke();
 
   // Red motorsport wing accents
   ctx.strokeStyle = '#f03e32';
-  ctx.lineWidth = 4;
+  ctx.lineWidth = Math.max(2.5, 4 * s);
   ctx.beginPath();
   ctx.moveTo(-w * 0.38, h * 0.42);
   ctx.lineTo(-w * 0.28, -h * 0.42);
@@ -713,14 +797,24 @@ function drawRacingPedal(
   }
   ctx.font = `900 ${Math.round(18 * s)}px ${FONT_DISPLAY}`;
   ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
   ctx.fillStyle = '#ffffff';
-  ctx.fillText(label, 0, h * 0.4);
+  ctx.fillText(label, 0, h * 0.38);
 }
 
-function drawDinoPedal(ctx: CanvasRenderingContext2D, w: number, h: number, pressed: boolean): void {
-  ctx.fillStyle = pressed ? '#e03e36' : '#a8221e';
+function drawDinoPedal(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  pressed: boolean,
+  label: string,
+  s: number
+): void {
+  // Aligned with customization.ts dino_paw swatch (#48b84c green / #b4f054 highlight)
+  const mainCol = pressed ? '#5ee05e' : '#48b84c';
+  ctx.fillStyle = mainCol;
   ctx.strokeStyle = INK;
-  ctx.lineWidth = 3;
+  ctx.lineWidth = Math.max(2, 3 * s);
   // Main pad
   ctx.beginPath();
   ctx.ellipse(0, h * 0.12, w * 0.38, h * 0.36, 0, 0, Math.PI * 2);
@@ -733,39 +827,65 @@ function drawDinoPedal(ctx: CanvasRenderingContext2D, w: number, h: number, pres
     ctx.ellipse(tx, -h * 0.3, w * 0.13, h * 0.18, tx * 0.004, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    if (pressed) {
-      ctx.fillStyle = '#9cff63';
-      ctx.beginPath();
-      ctx.arc(tx, -h * 0.32, w * 0.05, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#e03e36';
-    }
+    ctx.fillStyle = pressed ? '#e6ff99' : '#b4f054';
+    ctx.beginPath();
+    ctx.arc(tx, -h * 0.32, w * 0.048, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = mainCol;
   }
+  drawStrokedText(ctx, label, 0, h * 0.18, {
+    font: `900 ${Math.round(17 * s)}px ${FONT_DISPLAY}`,
+    size: Math.round(17 * s),
+    fill: '#ffffff',
+    stroke: INK,
+    lineWidth: Math.max(2.2, 3 * s),
+  });
 }
 
-function drawTreadPedal(ctx: CanvasRenderingContext2D, w: number, h: number, pressed: boolean): void {
-  roundRectPath(ctx, -w * 0.48, -h * 0.46, w * 0.96, h * 0.92, 16);
+function drawTreadPedal(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  pressed: boolean,
+  label: string,
+  s: number
+): void {
+  roundRectPath(ctx, -w * 0.48, -h * 0.46, w * 0.96, h * 0.92, 16 * s);
   ctx.fillStyle = pressed ? '#626c78' : '#40464f';
   ctx.fill();
   ctx.shadowBlur = 0;
   ctx.strokeStyle = INK;
-  ctx.lineWidth = 3;
+  ctx.lineWidth = Math.max(2, 3 * s);
   ctx.stroke();
 
   // Tire tread diagonal bars
   ctx.strokeStyle = pressed ? '#7dff4a' : '#23272e';
-  ctx.lineWidth = 6;
+  ctx.lineWidth = Math.max(3.5, 5.8 * s);
   ctx.lineCap = 'round';
-  for (let y = -h * 0.3; y <= h * 0.31; y += h * 0.16) {
+  for (let y = -h * 0.32; y <= h * 0.1; y += h * 0.16) {
     ctx.beginPath();
-    ctx.moveTo(-w * 0.34, y - 5);
-    ctx.lineTo(0, y + 7);
-    ctx.lineTo(w * 0.34, y - 5);
+    ctx.moveTo(-w * 0.34, y - 5 * s);
+    ctx.lineTo(0, y + 6 * s);
+    ctx.lineTo(w * 0.34, y - 5 * s);
     ctx.stroke();
   }
+  drawStrokedText(ctx, label, 0, h * 0.28, {
+    font: `900 ${Math.round(17 * s)}px ${FONT_DISPLAY}`,
+    size: Math.round(17 * s),
+    fill: '#ffffff',
+    stroke: INK,
+    lineWidth: Math.max(2.2, 3 * s),
+  });
 }
 
-function drawGoldenHarpPedal(ctx: CanvasRenderingContext2D, w: number, h: number, pressed: boolean): void {
+function drawGoldenHarpPedal(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  pressed: boolean,
+  label: string,
+  s: number
+): void {
   const grad = ctx.createLinearGradient(-w * 0.4, -h * 0.5, w * 0.4, h * 0.5);
   grad.addColorStop(0, '#fff299');
   grad.addColorStop(0.5, pressed ? '#ffe152' : '#d99e1a');
@@ -773,25 +893,32 @@ function drawGoldenHarpPedal(ctx: CanvasRenderingContext2D, w: number, h: number
 
   ctx.fillStyle = grad;
   ctx.strokeStyle = INK;
-  ctx.lineWidth = 3;
-  roundRectPath(ctx, -w * 0.42, -h * 0.46, w * 0.84, h * 0.92, 18);
+  ctx.lineWidth = Math.max(2, 3 * s);
+  roundRectPath(ctx, -w * 0.42, -h * 0.46, w * 0.84, h * 0.92, 18 * s);
   ctx.fill();
   ctx.shadowBlur = 0;
   ctx.stroke();
 
   // Inner cutout + taut harp strings
-  roundRectPath(ctx, -w * 0.28, -h * 0.3, w * 0.56, h * 0.6, 10);
+  roundRectPath(ctx, -w * 0.28, -h * 0.32, w * 0.56, h * 0.48, 10 * s);
   ctx.fillStyle = pressed ? '#3b5c1c' : '#2b200a';
   ctx.fill();
   ctx.stroke();
 
   ctx.strokeStyle = shadeColor('#ffe670', pressed ? 0.3 : 0);
-  ctx.lineWidth = 2.2;
+  ctx.lineWidth = Math.max(1.5, 2.2 * s);
   for (let i = -2; i <= 2; i++) {
     const sx = i * w * 0.095;
     ctx.beginPath();
-    ctx.moveTo(sx, -h * 0.28);
-    ctx.lineTo(sx, h * 0.28);
+    ctx.moveTo(sx, -h * 0.3);
+    ctx.lineTo(sx, h * 0.14);
     ctx.stroke();
   }
+  drawStrokedText(ctx, label, 0, h * 0.3, {
+    font: `900 ${Math.round(16 * s)}px ${FONT_DISPLAY}`,
+    size: Math.round(16 * s),
+    fill: '#fff9d6',
+    stroke: INK,
+    lineWidth: Math.max(2.2, 3 * s),
+  });
 }

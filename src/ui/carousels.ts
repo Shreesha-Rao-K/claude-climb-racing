@@ -1,6 +1,7 @@
 import type { DriverSkinId, PaintId, PetId, SaveData, StageId, VehicleId } from '../core/types';
 import { STAGE_LIST } from '../data/stages';
 import { VEHICLE_LIST } from '../data/vehicles';
+import { escapeHtml } from './dom';
 import { formatSpacedNumber, ICONS } from './icons';
 
 export interface PreviewDrawHooks {
@@ -26,11 +27,44 @@ export interface StageCarouselCallbacks {
 
 function sizePreviewCanvas(canvas: HTMLCanvasElement): void {
   const rect = canvas.getBoundingClientRect();
-  const w = Math.max(220, Math.round(rect.width || 440));
-  const h = Math.max(120, Math.round(rect.height || 240));
+  const w = Math.max(180, Math.round(rect.width || 440));
+  const h = Math.max(110, Math.round(rect.height || 240));
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  canvas.width = Math.round(w * dpr);
-  canvas.height = Math.round(h * dpr);
+  const nextW = Math.round(w * dpr);
+  const nextH = Math.round(h * dpr);
+  if (canvas.width !== nextW || canvas.height !== nextH) {
+    canvas.width = nextW;
+    canvas.height = nextH;
+  }
+}
+
+/** Re-sizes and redraws any visible carousel preview canvases on viewport resize/rotate. */
+export function redrawVisibleCarouselPreviews(
+  container: HTMLElement,
+  save: SaveData,
+  hooks: PreviewDrawHooks
+): void {
+  const vCanvases = container.querySelectorAll<HTMLCanvasElement>('canvas[data-preview-vehicle]');
+  vCanvases.forEach((canvas) => {
+    if (!canvas.isConnected) return;
+    const vehicleId = canvas.dataset.previewVehicle as VehicleId;
+    sizePreviewCanvas(canvas);
+    hooks.drawVehiclePreview(canvas, vehicleId, {
+      paint: save.custom.equipped.paint[vehicleId],
+      driverSkin: save.custom.equipped.driver,
+      pet: save.custom.equipped.pet,
+      time: 0.25,
+      showGround: true,
+    });
+  });
+
+  const sCanvases = container.querySelectorAll<HTMLCanvasElement>('canvas[data-preview-stage]');
+  sCanvases.forEach((canvas) => {
+    if (!canvas.isConnected) return;
+    const stageId = canvas.dataset.previewStage as StageId;
+    sizePreviewCanvas(canvas);
+    hooks.drawStagePreview(canvas, stageId, 0);
+  });
 }
 
 const CHEVRON_LEFT_SVG = `<svg viewBox="0 0 24 36" class="hcr-svg" aria-hidden="true"><polyline points="18,4 6,18 18,32" fill="none" stroke="#0d1317" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/><polyline points="18,4 6,18 18,32" fill="none" stroke="#f8fafc" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
@@ -95,22 +129,20 @@ export function renderVehicleCarousel(
 
     const canvas = document.createElement('canvas');
     canvas.className = 'hcr-preview-canvas';
-    canvas.width = 480;
-    canvas.height = 264;
+    canvas.dataset.previewVehicle = def.id;
     frame.appendChild(canvas);
     canvasesToPaint.push({ canvas, vehicleId: def.id });
 
-    // Fuel & Power chips on right edge (matching 16_super_hc_menu.jpg / 18_automobile_menu.jpg)
     const stats = document.createElement('div');
     stats.className = 'hcr-card-stats';
     stats.innerHTML = `
       <div class="hcr-stat-chip outlined-sm">
         <span class="mini-ico">${ICONS.jerrycan}</span>
-        <span>${def.fuelCap}</span>
+        <span>${escapeHtml(def.fuelCap)}</span>
       </div>
       <div class="hcr-stat-chip outlined-sm">
         <span class="mini-ico">${ICONS.gaugeMini}</span>
-        <span>${def.powerRating}</span>
+        <span>${escapeHtml(def.powerRating)}</span>
       </div>
     `;
     frame.appendChild(stats);
@@ -129,7 +161,7 @@ export function renderVehicleCarousel(
       buyBtn.type = 'button';
       buyBtn.className = `hcr-unlock-pill outlined-sm ${canAfford ? '' : 'cant-afford'}`;
       buyBtn.setAttribute('data-unlock-vehicle', def.id);
-      buyBtn.innerHTML = `<span class="mini-ico">${ICONS.coin}</span><span>${formatSpacedNumber(def.price)}</span>`;
+      buyBtn.innerHTML = `<span class="mini-ico">${ICONS.coin}</span><span>${escapeHtml(formatSpacedNumber(def.price))}</span>`;
       buyBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         if (slot.role !== 'active') {
@@ -163,12 +195,12 @@ export function renderVehicleCarousel(
   }
 
   wrap.appendChild(track);
-
   container.innerHTML = '';
   container.appendChild(wrap);
 
   requestAnimationFrame(() => {
     for (const item of canvasesToPaint) {
+      if (!item.canvas.isConnected) continue;
       sizePreviewCanvas(item.canvas);
       hooks.drawVehiclePreview(item.canvas, item.vehicleId, {
         paint: save.custom.equipped.paint[item.vehicleId],
@@ -188,7 +220,6 @@ export function renderStageCarousel(
   hooks: PreviewDrawHooks,
   callbacks: StageCarouselCallbacks
 ): void {
-  // Include final UNKNOWN... blueprint teaser card just like 25_stage_seasons.jpg
   const totalSlots = STAGE_LIST.length + 1;
   const idx = ((browseIndex % totalSlots) + totalSlots) % totalSlots;
   const prevIdx = (idx - 1 + totalSlots) % totalSlots;
@@ -228,7 +259,6 @@ export function renderStageCarousel(
     card.className = `hcr-card-slot ${slot.role}`;
 
     if (slot.index === STAGE_LIST.length) {
-      // Blueprint teaser card
       card.setAttribute('data-stage-card', 'unknown');
       const title = document.createElement('div');
       title.className = 'hcr-card-title';
@@ -272,8 +302,7 @@ export function renderStageCarousel(
 
     const canvas = document.createElement('canvas');
     canvas.className = 'hcr-preview-canvas';
-    canvas.width = 480;
-    canvas.height = 264;
+    canvas.dataset.previewStage = def.id;
     frame.appendChild(canvas);
     canvasesToPaint.push({ canvas, stageId: def.id });
 
@@ -287,7 +316,7 @@ export function renderStageCarousel(
         </div>
         <div class="hcr-stage-target outlined-sm">
           <span class="mini-ico">${ICONS.flag}</span>
-          <span>${def.targetDistance}m</span>
+          <span>${escapeHtml(def.targetDistance)}m</span>
         </div>
       `;
       frame.appendChild(badges);
@@ -316,7 +345,7 @@ export function renderStageCarousel(
       buyBtn.type = 'button';
       buyBtn.className = `hcr-unlock-pill outlined-sm ${canAfford ? '' : 'cant-afford'}`;
       buyBtn.setAttribute('data-unlock-stage', def.id);
-      buyBtn.innerHTML = `<span class="mini-ico">${ICONS.coin}</span><span>${formatSpacedNumber(def.price)}</span>`;
+      buyBtn.innerHTML = `<span class="mini-ico">${ICONS.coin}</span><span>${escapeHtml(formatSpacedNumber(def.price))}</span>`;
       buyBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         if (slot.role !== 'active') {
@@ -350,12 +379,12 @@ export function renderStageCarousel(
   }
 
   wrap.appendChild(track);
-
   container.innerHTML = '';
   container.appendChild(wrap);
 
   requestAnimationFrame(() => {
     for (const item of canvasesToPaint) {
+      if (!item.canvas.isConnected) continue;
       sizePreviewCanvas(item.canvas);
       hooks.drawStagePreview(item.canvas, item.stageId, 0);
     }

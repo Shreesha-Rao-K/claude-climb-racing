@@ -16,7 +16,7 @@ export interface BridgePlan {
 }
 
 const CANYON_DEPTH = 24;
-const APPROACH_BLEND_DIST = 9.0;
+const APPROACH_BLEND_DIST = 12.0;
 const MIN_X = -20;
 
 /**
@@ -170,15 +170,15 @@ export class TerrainGenerator {
           }
           return abyssY;
         }
-        // Smooth approach apron leading onto the bridge deck (no launch snag).
+        // Smooth approach apron leading onto the bridge deck (full blend to exact rim height).
         if (cx >= b.startX - APPROACH_BLEND_DIST && cx <= b.startX) {
           const t = smoothstep(b.startX - APPROACH_BLEND_DIST, b.startX, cx);
-          return lerp(this.baseHeight(cx), b.startY, t * 0.92);
+          return lerp(this.baseHeight(cx), b.startY, t);
         }
-        // Smooth exit apron departing the bridge deck.
+        // Smooth exit apron departing the bridge deck (full blend eliminates any lip step).
         if (cx >= b.endX && cx <= b.endX + APPROACH_BLEND_DIST) {
           const t = 1 - smoothstep(b.endX, b.endX + APPROACH_BLEND_DIST, cx);
-          return lerp(this.baseHeight(cx), b.endY, t * 0.92);
+          return lerp(this.baseHeight(cx), b.endY, t);
         }
       }
     }
@@ -250,17 +250,29 @@ export class TerrainGenerator {
     }
     if (this.stage.hasBridges) {
       const bridges = this.getBridgesInRange(minX - safeStep, maxX + safeStep);
+      const filtered: TerrainSample[] = [];
+      for (const s of samples) {
+        let tooCloseToRim = false;
+        for (const b of bridges) {
+          if (Math.abs(s.x - b.startX) < 0.04 || Math.abs(s.x - b.endX) < 0.04) {
+            tooCloseToRim = true;
+            break;
+          }
+        }
+        if (!tooCloseToRim) filtered.push(s);
+      }
       for (const b of bridges) {
         if (b.startX >= start - safeStep && b.startX <= maxX + safeStep) {
-          samples.push({ x: b.startX, y: b.startY, isGap: false, slope: 0 });
-          samples.push({ x: b.startX + 0.02, y: b.startY + 0.05, isGap: true, slope: 0 });
+          filtered.push({ x: b.startX, y: b.startY, isGap: false, slope: 0 });
+          filtered.push({ x: b.startX + 0.02, y: b.startY + 0.05, isGap: true, slope: 0 });
         }
         if (b.endX >= start - safeStep && b.endX <= maxX + safeStep) {
-          samples.push({ x: b.endX - 0.02, y: b.endY + 0.05, isGap: true, slope: 0 });
-          samples.push({ x: b.endX, y: b.endY, isGap: false, slope: 0 });
+          filtered.push({ x: b.endX - 0.02, y: b.endY + 0.05, isGap: true, slope: 0 });
+          filtered.push({ x: b.endX, y: b.endY, isGap: false, slope: 0 });
         }
       }
-      samples.sort((a, b) => a.x - b.x);
+      filtered.sort((a, b) => a.x - b.x);
+      return filtered;
     }
     return samples;
   }

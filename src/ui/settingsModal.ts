@@ -1,4 +1,5 @@
-import type { LanguageOption, SaveData, SettingsData } from '../core/types';
+import type { SaveData, SettingsData } from '../core/types';
+import { escapeHtml, trapFocus, type ModalHandle } from './dom';
 import { ICONS } from './icons';
 
 export interface SettingsModalCallbacks {
@@ -8,29 +9,37 @@ export interface SettingsModalCallbacks {
   onClose: () => void;
 }
 
-const LANGUAGES: LanguageOption[] = [
-  'English',
-  'Español',
-  'Français',
-  'Deutsch',
-  'Português',
-];
-
-/** Settings modal matching exact_settings.jpg (no ads, no external tracking links!) */
+/** Settings modal matching exact_settings.jpg (no ads, honest English language display!) */
 export function openSettingsModal(
   host: HTMLElement,
   getSave: () => SaveData,
   callbacks: SettingsModalCallbacks
-): HTMLElement {
+): ModalHandle {
   const backdrop = document.createElement('div');
   backdrop.className = 'hcr-modal-backdrop';
   backdrop.setAttribute('data-modal', 'settings');
 
+  let disarmTimer = 0;
+  let closed = false;
+  let releaseFocus = () => {};
+
+  const clearDisarm = () => {
+    if (disarmTimer) {
+      window.clearTimeout(disarmTimer);
+      disarmTimer = 0;
+    }
+  };
+
   const render = () => {
+    clearDisarm();
     const save = getSave();
     const s = save.settings;
 
-    const toggleRow = (key: 'music' | 'sounds' | 'drawDirt' | 'showPedals', label: string, checked: boolean) => `
+    const toggleRow = (
+      key: 'music' | 'sounds' | 'drawDirt' | 'showPedals',
+      label: string,
+      checked: boolean
+    ) => `
       <div class="hcr-settings-row">
         <span class="hcr-settings-label">${label}</span>
         <button type="button" class="hcr-toggle js-toggle" role="switch" aria-checked="${checked}"
@@ -48,11 +57,11 @@ export function openSettingsModal(
           <button type="button" class="hcr-modal-close js-close" aria-label="Close">${ICONS.close}</button>
         </div>
         <div class="hcr-modal-body">
-          <div class="hcr-settings-id">Player ID: ${save.playerId}</div>
+          <div class="hcr-settings-id">Player ID: ${escapeHtml(save.playerId)}</div>
 
           <div class="hcr-settings-row">
             <span class="hcr-settings-label">LANGUAGE</span>
-            <button type="button" class="hcr-settings-val js-lang" data-testid="setting-language">${s.language}</button>
+            <span class="hcr-settings-val" data-testid="setting-language">English</span>
           </div>
           ${toggleRow('music', 'MUSIC', s.music)}
           ${toggleRow('sounds', 'SOUNDS', s.sounds)}
@@ -69,16 +78,13 @@ export function openSettingsModal(
 
     backdrop.querySelector('.js-close')!.addEventListener('click', close);
 
-    backdrop.querySelector('.js-lang')!.addEventListener('click', () => {
-      const idx = LANGUAGES.indexOf(getSave().settings.language);
-      const next = LANGUAGES[(idx + 1) % LANGUAGES.length];
-      callbacks.onChangeSetting('language', next);
-      render();
-    });
-
     backdrop.querySelectorAll('.js-toggle').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const key = (btn as HTMLElement).dataset.setting as 'music' | 'sounds' | 'drawDirt' | 'showPedals';
+        const key = (btn as HTMLElement).dataset.setting as
+          | 'music'
+          | 'sounds'
+          | 'drawDirt'
+          | 'showPedals';
         const nextVal = !getSave().settings[key];
         callbacks.onChangeSetting(key, nextVal);
         render();
@@ -89,16 +95,29 @@ export function openSettingsModal(
     backdrop.querySelector('.js-reset')!.addEventListener('click', () => {
       const btn = backdrop.querySelector('.js-reset') as HTMLButtonElement;
       if (btn.dataset.armed === '1') {
+        clearDisarm();
         callbacks.onResetSave();
         render();
       } else {
         btn.dataset.armed = '1';
         btn.textContent = 'CONFIRM RESET?';
+        clearDisarm();
+        disarmTimer = window.setTimeout(() => {
+          disarmTimer = 0;
+          if (!closed && btn.isConnected) {
+            delete btn.dataset.armed;
+            btn.textContent = 'RESET SAVE';
+          }
+        }, 4000);
       }
     });
   };
 
   const close = () => {
+    if (closed) return;
+    closed = true;
+    clearDisarm();
+    releaseFocus();
     backdrop.remove();
     callbacks.onClose();
   };
@@ -109,10 +128,11 @@ export function openSettingsModal(
 
   render();
   host.appendChild(backdrop);
-  return backdrop;
+  releaseFocus = trapFocus(backdrop);
+  return { el: backdrop, close };
 }
 
-export function openAboutModal(host: HTMLElement, onClose: () => void): HTMLElement {
+export function openAboutModal(host: HTMLElement, onClose: () => void): ModalHandle {
   const backdrop = document.createElement('div');
   backdrop.className = 'hcr-modal-backdrop';
   backdrop.setAttribute('data-modal', 'about');
@@ -130,8 +150,11 @@ export function openAboutModal(host: HTMLElement, onClose: () => void): HTMLElem
           high-DPI procedural Canvas2D art, and Web Audio SFX.
         </p>
         <p style="margin:0 0 10px;">
-          <strong>100% Offline &amp; Ad-Free:</strong> Zero trackers, zero third-party ad SDKs,
-          and all progress persists locally inside your browser&apos;s storage.
+          <strong>Ad-Free &amp; Local Saves:</strong> Zero third-party ads or ad SDKs.
+          All game progress, upgrades, and settings stay locally in your browser&apos;s storage.
+          When hosted online, the server records basic visit metadata (IP address, timestamp,
+          request path, country/region, and browser User-Agent) in a temporary access log
+          viewable only by the site owner.
         </p>
         <p style="margin:0 0 14px;color:#a5d8ee;">
           <strong>Controls:</strong><br/>
@@ -147,7 +170,13 @@ export function openAboutModal(host: HTMLElement, onClose: () => void): HTMLElem
     </div>
   `;
 
+  let closed = false;
+  let releaseFocus = () => {};
+
   const close = () => {
+    if (closed) return;
+    closed = true;
+    releaseFocus();
     backdrop.remove();
     onClose();
   };
@@ -159,5 +188,6 @@ export function openAboutModal(host: HTMLElement, onClose: () => void): HTMLElem
   backdrop.querySelector('.js-close-btn')!.addEventListener('click', close);
 
   host.appendChild(backdrop);
-  return backdrop;
+  releaseFocus = trapFocus(backdrop);
+  return { el: backdrop, close };
 }

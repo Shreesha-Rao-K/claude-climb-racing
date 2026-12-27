@@ -1,19 +1,9 @@
 // High-DPI Canvas2D helpers, color math, deterministic hashing, and shared icon painters.
 // Zero dependencies on game/physics layers so it can be shared cleanly across render modules.
 
-export interface Rect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
+import type { HudHitRects, Rect } from '../core/types';
 
-export interface HudHitRects {
-  brake: Rect | null;
-  gas: Rect | null;
-  nitro: Rect | null;
-  pause: Rect | null;
-}
+export type { HudHitRects, Rect };
 
 export interface RGB {
   r: number;

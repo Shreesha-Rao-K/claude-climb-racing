@@ -32,7 +32,10 @@ import type {
 } from './types';
 
 export const SAVE_KEY = 'hcr_clone_save_v1';
+export const SAVE_CORRUPT_BACKUP_KEY = 'hcr_clone_save_v1_corrupt';
 export const SAVE_VERSION = 1;
+
+const PLAYER_ID_REGEX = /^[a-zA-Z0-9-]{8,64}$/;
 
 const VALID_LANGUAGES: LanguageOption[] = [
   'English',
@@ -54,6 +57,10 @@ const VALID_ACHIEVEMENT_IDS = new Set<AchievementId>(
   ACHIEVEMENT_LIST.map((a) => a.id)
 );
 
+function hasOwn(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
 export interface StorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
@@ -73,13 +80,23 @@ function getDefaultStorage(): StorageLike | null {
 
 export function generatePlayerId(): string {
   try {
-    if (typeof globalThis !== 'undefined' && globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
-      return globalThis.crypto.randomUUID();
+    if (typeof globalThis !== 'undefined' && globalThis.crypto) {
+      if (typeof globalThis.crypto.randomUUID === 'function') {
+        return globalThis.crypto.randomUUID();
+      }
+      if (typeof globalThis.crypto.getRandomValues === 'function') {
+        const bytes = new Uint8Array(16);
+        globalThis.crypto.getRandomValues(bytes);
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+      }
     }
   } catch {
     // Fallback below.
   }
-  // RFC4122 v4 fallback
+  // RFC4122 v4 fallback when Web Crypto is unavailable
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
     const r = (Math.random() * 16) | 0;
     const v = c === 'x' ? r : (r & 0x3) | 0x8;
@@ -228,6 +245,8 @@ export function createDefaultSave(now = Date.now()): SaveData {
         driver: 'newton_bill',
         pet: 'none',
         pedal: 'classic',
+        paintCustomized: {},
+        driverCustomized: false,
       },
     },
     missions: createDailyMissions(now, true),
@@ -277,27 +296,27 @@ function uniqueValid<T extends string>(
 }
 
 function isVehicleId(v: string): v is VehicleId {
-  return v in VEHICLES_BY_ID;
+  return hasOwn(VEHICLES_BY_ID, v);
 }
 
 function isStageId(v: string): v is StageId {
-  return v in STAGES_BY_ID;
+  return hasOwn(STAGES_BY_ID, v);
 }
 
 function isPaintId(v: string): v is PaintId {
-  return v in PAINTS_BY_ID;
+  return hasOwn(PAINTS_BY_ID, v);
 }
 
 function isDriverSkinId(v: string): v is DriverSkinId {
-  return v in DRIVER_SKINS_BY_ID;
+  return hasOwn(DRIVER_SKINS_BY_ID, v);
 }
 
 function isPetId(v: string): v is PetId {
-  return v in PETS_BY_ID;
+  return hasOwn(PETS_BY_ID, v);
 }
 
 function isPedalSkinId(v: string): v is PedalSkinId {
-  return v in PEDALS_BY_ID;
+  return hasOwn(PEDALS_BY_ID, v);
 }
 
 function sanitizeMissions(raw: unknown, now: number): MissionsState {
@@ -306,40 +325,74 @@ function sanitizeMissions(raw: unknown, now: number): MissionsState {
   }
   const obj = raw as Partial<MissionsState>;
   const dayKey = getDayKey(now);
-  const expired =
-    typeof obj.refreshAt !== 'number' ||
-    !Number.isFinite(obj.refreshAt) ||
-    obj.refreshAt <= now ||
-    obj.dayKey !== dayKey;
+  const hasValidFutureRefresh =
+    typeof obj.refreshAt === 'number' &&
+    Number.isFinite(obj.refreshAt) &&
+    obj.refreshAt > now;
+  const expired = !hasValidFutureRefresh || obj.dayKey !== dayKey;
 
   if (expired || !Array.isArray(obj.missions) || obj.missions.length !== 3) {
     return createDailyMissions(now, false);
   }
 
+  const usedTemplateIds = new Set<string>();
+  for (const m of obj.missions) {
+    const mo = m && typeof m === 'object' ? (m as Partial<MissionProgress>) : null;
+    if (mo && typeof mo.templateId === 'string' && MISSION_POOL.some((t) => t.id === mo.templateId)) {
+      usedTemplateIds.add(mo.templateId);
+    }
+  }
+
   const missions: MissionProgress[] = obj.missions.map((m, i) => {
-    const fallbackTpl = MISSION_POOL[i] ?? MISSION_POOL[0];
     const mo = (m && typeof m === 'object' ? m : {}) as Partial<MissionProgress>;
-    const tpl =
-      MISSION_POOL.find((t) => t.id === mo.templateId) ?? fallbackTpl;
-    const target = Math.max(1, toSafeNonNegInt(mo.target, tpl.target));
-    const progress = Math.min(target, toSafeNonNegInt(mo.progress, 0));
+    const matchedTpl =
+      typeof mo.templateId === 'string'
+        ? MISSION_POOL.find((t) => t.id === mo.templateId)
+        : undefined;
+
+    if (matchedTpl) {
+      // Always derive target/title/type/rewards strictly from canonical template
+      const target = matchedTpl.target;
+      const progress = Math.min(target, toSafeNonNegInt(mo.progress, 0));
+      return {
+        id:
+          typeof mo.id === 'string' && mo.id.length <= 96
+            ? mo.id
+            : `${dayKey}_${matchedTpl.id}_${i}`,
+        templateId: matchedTpl.id,
+        title: matchedTpl.title,
+        type: matchedTpl.type,
+        target,
+        progress,
+        claimed: Boolean(mo.claimed),
+        rewardCoins: matchedTpl.rewardCoins,
+        rewardGems: matchedTpl.rewardGems,
+        rewardPaint: matchedTpl.rewardPaint,
+      };
+    }
+
+    // Unknown/removed templateId: assign an unused canonical template & reset progress cleanly
+    const replacement =
+      MISSION_POOL.find((t) => !usedTemplateIds.has(t.id)) ?? MISSION_POOL[i % MISSION_POOL.length];
+    usedTemplateIds.add(replacement.id);
     return {
-      id: typeof mo.id === 'string' && mo.id ? mo.id : `${dayKey}_${tpl.id}_${i}`,
-      templateId: tpl.id,
-      title: typeof mo.title === 'string' && mo.title ? mo.title : tpl.title,
-      type: tpl.type,
-      target,
-      progress,
-      claimed: Boolean(mo.claimed),
-      rewardCoins: toSafeNonNegInt(mo.rewardCoins, tpl.rewardCoins),
-      rewardGems: toSafeNonNegInt(mo.rewardGems, tpl.rewardGems),
-      rewardPaint: toSafeNonNegInt(mo.rewardPaint, tpl.rewardPaint),
+      id: `${dayKey}_${replacement.id}_${i}`,
+      templateId: replacement.id,
+      title: replacement.title,
+      type: replacement.type,
+      target: replacement.target,
+      progress: 0,
+      claimed: false,
+      rewardCoins: replacement.rewardCoins,
+      rewardGems: replacement.rewardGems,
+      rewardPaint: replacement.rewardPaint,
     };
   });
 
   return {
     dayKey,
-    refreshAt: getNextRefreshTimestamp(now),
+    // Preserve valid future refreshAt instead of overwriting with local midnight
+    refreshAt: hasValidFutureRefresh ? (obj.refreshAt as number) : getNextRefreshTimestamp(now),
     difficulty: obj.difficulty === 'MEDIUM' || obj.difficulty === 'HARD' ? obj.difficulty : 'EASY',
     missions,
     toolboxClaimed: Boolean(obj.toolboxClaimed),
@@ -354,10 +407,8 @@ export function migrateSave(raw: unknown, now = Date.now()): SaveData {
   }
   const obj = raw as Record<string, unknown>;
 
-  const playerId =
-    typeof obj.playerId === 'string' && obj.playerId.trim().length >= 8
-      ? obj.playerId.trim()
-      : base.playerId;
+  const rawPlayerId = typeof obj.playerId === 'string' ? obj.playerId.trim() : '';
+  const playerId = PLAYER_ID_REGEX.test(rawPlayerId) ? rawPlayerId : base.playerId;
 
   const unlockedVehicles = uniqueValid(obj.unlockedVehicles, isVehicleId, ['hill_climber']);
   const selectedVehicle =
@@ -436,12 +487,26 @@ export function migrateSave(raw: unknown, now = Date.now()): SaveData {
         : 'classic_red';
   }
 
+  const rawPaintCustom =
+    rawEquipped.paintCustomized && typeof rawEquipped.paintCustomized === 'object'
+      ? (rawEquipped.paintCustomized as Record<string, unknown>)
+      : {};
+  const paintCustomized: Partial<Record<VehicleId, boolean>> = {};
+  for (const v of VEHICLE_LIST) {
+    if (hasOwn(rawPaintCustom, v.id) && rawPaintCustom[v.id] === true) {
+      paintCustomized[v.id] = true;
+    } else if (paint[v.id] !== 'classic_red') {
+      paintCustomized[v.id] = true;
+    }
+  }
+
   const driver =
     typeof rawEquipped.driver === 'string' &&
     isDriverSkinId(rawEquipped.driver) &&
     ownedDrivers.includes(rawEquipped.driver)
       ? rawEquipped.driver
       : 'newton_bill';
+  const driverCustomized = rawEquipped.driverCustomized === true || driver !== 'newton_bill';
   const pet =
     typeof rawEquipped.pet === 'string' &&
     isPetId(rawEquipped.pet) &&
@@ -475,8 +540,18 @@ export function migrateSave(raw: unknown, now = Date.now()): SaveData {
     obj.stats && typeof obj.stats === 'object'
       ? (obj.stats as Record<string, unknown>)
       : {};
+  const highestStageBest = Math.max(0, ...Object.values(bestDistances));
+  const reconciledMaxSingleRun = Math.max(
+    toSafeNonNegFloat(rawStats.maxSingleRun, 0),
+    highestStageBest
+  );
+  const reconciledTotalDistance = Math.max(
+    toSafeNonNegFloat(rawStats.totalDistance, 0),
+    reconciledMaxSingleRun
+  );
+
   const stats: GameStats = {
-    totalDistance: toSafeNonNegFloat(rawStats.totalDistance, 0),
+    totalDistance: reconciledTotalDistance,
     totalRaces: toSafeNonNegInt(rawStats.totalRaces, 0),
     totalFlips: toSafeNonNegInt(rawStats.totalFlips, 0),
     totalBackflips: toSafeNonNegInt(rawStats.totalBackflips, 0),
@@ -487,7 +562,7 @@ export function migrateSave(raw: unknown, now = Date.now()): SaveData {
     totalFuelCans: toSafeNonNegInt(rawStats.totalFuelCans, 0),
     totalBridgesCrossed: toSafeNonNegInt(rawStats.totalBridgesCrossed, 0),
     totalNitroUsed: toSafeNonNegInt(rawStats.totalNitroUsed, 0),
-    maxSingleRun: toSafeNonNegFloat(rawStats.maxSingleRun, 0),
+    maxSingleRun: reconciledMaxSingleRun,
     bestRunCoins: toSafeNonNegInt(rawStats.bestRunCoins, 0),
     vehiclesMaxed: unlockedVehicles.filter((vid) =>
       isVehicleMaxed(vid, vehicleUpgrades[vid])
@@ -529,7 +604,7 @@ export function migrateSave(raw: unknown, now = Date.now()): SaveData {
       ownedDrivers,
       ownedPets,
       ownedPedals,
-      equipped: { paint, driver, pet, pedal },
+      equipped: { paint, driver, pet, pedal, paintCustomized, driverCustomized },
     },
     missions: sanitizeMissions(obj.missions, now),
     unlockedAchievements,
@@ -542,12 +617,20 @@ export function migrateSave(raw: unknown, now = Date.now()): SaveData {
 export function loadSave(storage?: StorageLike, now = Date.now()): SaveData {
   const store = storage ?? getDefaultStorage();
   if (!store) return createDefaultSave(now);
+  let raw: string | null = null;
   try {
-    const raw = store.getItem(SAVE_KEY);
+    raw = store.getItem(SAVE_KEY);
     if (!raw) return createDefaultSave(now);
     const parsed: unknown = JSON.parse(raw);
     return migrateSave(parsed, now);
   } catch {
+    if (raw) {
+      try {
+        store.setItem(SAVE_CORRUPT_BACKUP_KEY, raw);
+      } catch {
+        // Ignore quota error when backing up corrupt payload
+      }
+    }
     return createDefaultSave(now);
   }
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  SAVE_CORRUPT_BACKUP_KEY,
   SAVE_KEY,
   SAVE_VERSION,
   createDefaultSave,
@@ -96,9 +97,76 @@ describe('Save system & migrations', () => {
     expect(recovered.coins).toBe(0);
     expect(recovered.gems).toBe(50);
     expect(recovered.playerId).toMatch(UUID_REGEX);
+    expect(store.getItem(SAVE_CORRUPT_BACKUP_KEY)).toBe('{corrupt json!!!');
 
     expect(migrateSave(null, now).coins).toBe(0);
     expect(migrateSave('oops', now).gems).toBe(50);
+  });
+
+  it('handles QuotaExceededError cleanly and rejects tampered playerId / missions / proto keys', () => {
+    const now = new Date('2026-12-20T10:00:00Z').getTime();
+    const save = createDefaultSave(now);
+    const throwingStore: StorageLike = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+      removeItem: () => {},
+    };
+    expect(persistSave(save, throwingStore)).toBe(false);
+
+    const futureRefresh = now + 10 * 60 * 60 * 1000;
+    const tampered = JSON.parse(
+      JSON.stringify({
+        playerId: '<script>alert(1)</script>',
+        coins: 500,
+        bestDistances: { countryside: 600, moon: 100 },
+        stats: { maxSingleRun: 120, totalDistance: 150 },
+        vehicleUpgrades: { hill_climber: [3, 2] }, // short array
+        lastDailyChestAt: -999,
+        __proto__: { polluted: true },
+        missions: {
+          dayKey: save.missions.dayKey,
+          refreshAt: futureRefresh,
+          missions: [
+            {
+              templateId: 'drive_1500',
+              target: 1, // tampered lower target!
+              progress: 1200,
+              rewardCoins: 999999999,
+              claimed: false,
+            },
+            {
+              templateId: 'deleted_template_xyz',
+              target: 1,
+              progress: 50,
+              claimed: true,
+            },
+            {
+              templateId: 'play_6_races',
+              target: 6,
+              progress: 2,
+              claimed: false,
+            },
+          ],
+        },
+      })
+    );
+    const cleaned = migrateSave(tampered, now);
+    expect(cleaned.playerId).toMatch(UUID_REGEX);
+    expect(cleaned.stats.maxSingleRun).toBeGreaterThanOrEqual(600);
+    expect(cleaned.stats.totalDistance).toBeGreaterThanOrEqual(600);
+    expect(cleaned.vehicleUpgrades.hill_climber).toEqual([3, 2, 1, 1]);
+    expect(cleaned.lastDailyChestAt).toBe(0);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(cleaned.missions.refreshAt).toBe(futureRefresh);
+    // Derived from pool, never trusts tampered target/rewards
+    expect(cleaned.missions.missions[0].target).toBe(1500);
+    expect(cleaned.missions.missions[0].rewardCoins).toBe(15000);
+    expect(cleaned.missions.missions[0].progress).toBe(1200);
+    // Unknown template reset cleanly (not inheriting old progress/claimed)
+    expect(cleaned.missions.missions[1].progress).toBe(0);
+    expect(cleaned.missions.missions[1].claimed).toBe(false);
   });
 
   it('sanitizes invalid fields, clamps upgrades, removes duplicates, and preserves valid state', () => {

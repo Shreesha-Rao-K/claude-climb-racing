@@ -7,14 +7,24 @@ import type {
 } from '../core/types';
 import { BOOSTER_LIST, SECOND_CHANCE_GEM_COST } from '../data/boosters';
 import { SHOP_OFFERS } from '../data/missions';
+import { getShopOfferCooldownRemaining } from '../game/progression';
+import { escapeHtml, safeImageDataUrl, trapFocus, type ModalHandle } from './dom';
 import { boosterIcon, formatSpacedNumber, ICONS } from './icons';
 
-/** Ad-free Shop panel rendered inside the main menu center slot. */
+function formatShopCooldown(ms: number): string {
+  const sec = Math.max(0, Math.ceil(ms / 1000));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+/** Ad-free Shop panel rendered inside the main menu center slot. Returns cleanup function. */
 export function renderShopPanel(
   container: HTMLElement,
   save: SaveData,
   onRedeemOffer: (offer: ShopOfferDef) => void
-): void {
+): () => void {
   const wrap = document.createElement('div');
   wrap.className = 'hcr-shop-wrap';
   wrap.setAttribute('data-panel', 'shop');
@@ -28,10 +38,14 @@ export function renderShopPanel(
   grid.className = 'hcr-shop-grid';
 
   const now = Date.now();
+  let hasActiveCooldown = false;
+
   for (const offer of SHOP_OFFERS) {
     const isFree = offer.costCurrency === 'free';
-    const cooldownMs = offer.cooldownMs ?? 0;
-    const freeReady = isFree && now - (save.lastDailyChestAt || 0) >= cooldownMs;
+    const remMs = isFree ? getShopOfferCooldownRemaining(save, offer.id, now) : 0;
+    const freeReady = isFree && remMs <= 0;
+    if (isFree && !freeReady) hasActiveCooldown = true;
+
     const canAfford = isFree
       ? freeReady
       : offer.costCurrency === 'coins'
@@ -60,21 +74,18 @@ export function renderShopPanel(
 
     let btnInner = '';
     if (isFree) {
-      if (freeReady) {
-        btnInner = 'CLAIM FREE';
-      } else {
-        const remHrs = Math.max(1, Math.ceil((cooldownMs - (now - save.lastDailyChestAt)) / 3600000));
-        btnInner = `${remHrs}H LEFT`;
-      }
+      btnInner = freeReady
+        ? 'CLAIM FREE'
+        : `<span class="js-shop-cd" data-offer-id="${escapeHtml(offer.id)}">${formatShopCooldown(remMs)}</span>`;
     } else {
       const ico = offer.costCurrency === 'coins' ? ICONS.coin : ICONS.gem;
-      btnInner = `<span class="mini-ico">${ico}</span><span>${formatSpacedNumber(offer.costAmount)}</span>`;
+      btnInner = `<span class="mini-ico">${ico}</span><span>${escapeHtml(formatSpacedNumber(offer.costAmount))}</span>`;
     }
 
     card.innerHTML = `
       <div class="hcr-shop-card-icon">${iconHtml}</div>
-      <div class="hcr-shop-card-title">${offer.title}</div>
-      <div class="hcr-shop-card-desc">${rewardSummary}</div>
+      <div class="hcr-shop-card-title">${escapeHtml(offer.title)}</div>
+      <div class="hcr-shop-card-desc">${escapeHtml(rewardSummary)}</div>
       <button type="button" class="hcr-btn ${isFree && freeReady ? 'gold' : canAfford ? 'primary' : ''} js-redeem" ${canAfford ? '' : 'disabled'}>
         ${btnInner}
       </button>
@@ -82,7 +93,9 @@ export function renderShopPanel(
 
     const btn = card.querySelector('.js-redeem') as HTMLButtonElement;
     btn.addEventListener('click', () => {
-      if (canAfford) onRedeemOffer(offer);
+      if (!canAfford || btn.disabled) return;
+      btn.disabled = true;
+      onRedeemOffer(offer);
     });
     grid.appendChild(card);
   }
@@ -90,6 +103,37 @@ export function renderShopPanel(
   wrap.appendChild(grid);
   container.innerHTML = '';
   container.appendChild(wrap);
+
+  let timer = 0;
+  if (hasActiveCooldown) {
+    timer = window.setInterval(() => {
+      if (!wrap.isConnected) {
+        window.clearInterval(timer);
+        return;
+      }
+      const tickNow = Date.now();
+      wrap.querySelectorAll<HTMLElement>('.js-shop-cd').forEach((el) => {
+        const offerId = el.dataset.offerId;
+        if (!offerId) return;
+        const left = getShopOfferCooldownRemaining(save, offerId, tickNow);
+        if (left <= 0) {
+          const btn = el.closest('button') as HTMLButtonElement | null;
+          if (btn) {
+            btn.disabled = false;
+            btn.classList.add('gold');
+            btn.textContent = 'CLAIM FREE';
+          }
+          window.clearInterval(timer);
+        } else {
+          el.textContent = formatShopCooldown(left);
+        }
+      });
+    }, 1000);
+  }
+
+  return () => {
+    if (timer) window.clearInterval(timer);
+  };
 }
 
 /** Buy Booster modal matching 12_booster_popup.jpg */
@@ -98,13 +142,15 @@ export function openBoosterModal(
   getSave: () => SaveData,
   onBuy: (boosterId: BoosterId, qty: number) => boolean,
   onClose: () => void
-): HTMLElement {
+): ModalHandle {
   const backdrop = document.createElement('div');
   backdrop.className = 'hcr-modal-backdrop';
   backdrop.setAttribute('data-modal', 'buy-booster');
 
   let selectedId: BoosterId = 'nitro';
   let qty = 1;
+  let closed = false;
+  let releaseFocus = () => {};
 
   const render = () => {
     const save = getSave();
@@ -126,14 +172,14 @@ export function openBoosterModal(
               const owned = save.boosters[b.id] ?? 0;
               return `
                 <button type="button" class="hcr-booster-tile ${b.id === selectedId ? 'active' : ''}"
-                  data-booster-id="${b.id}" aria-label="${b.name}">
+                  data-booster-id="${escapeHtml(b.id)}" aria-label="${escapeHtml(b.name)}" aria-pressed="${b.id === selectedId}">
                   ${boosterIcon(b.id)}
-                  <span class="hcr-booster-owned">${owned}</span>
+                  <span class="hcr-booster-owned">${escapeHtml(owned)}</span>
                 </button>
               `;
             }).join('')}
           </div>
-          <div class="hcr-booster-copy">${def.name}: ${def.description}</div>
+          <div class="hcr-booster-copy">${escapeHtml(def.name)}: ${escapeHtml(def.description)}</div>
           <div class="hcr-qty-row">
             <button type="button" class="hcr-qty-btn js-minus" aria-label="Decrease quantity">-</button>
             <span class="hcr-qty-val js-qty">${qty}</span>
@@ -142,7 +188,7 @@ export function openBoosterModal(
           <div class="hcr-center-action">
             <button type="button" class="hcr-btn ${canAfford ? 'primary' : 'red'} js-buy" data-booster-buy>
               <span class="mini-ico">${ICONS.gem}</span>
-              <span>${formatSpacedNumber(totalGemCost)}</span>
+              <span>${escapeHtml(formatSpacedNumber(totalGemCost))}</span>
             </button>
           </div>
         </div>
@@ -177,6 +223,9 @@ export function openBoosterModal(
   };
 
   const close = () => {
+    if (closed) return;
+    closed = true;
+    releaseFocus();
     backdrop.remove();
     onClose();
   };
@@ -187,7 +236,8 @@ export function openBoosterModal(
 
   render();
   host.appendChild(backdrop);
-  return backdrop;
+  releaseFocus = trapFocus(backdrop);
+  return { el: backdrop, close };
 }
 
 /** Pause modal with live Music/Sounds toggles and Resume / Restart / Tune / Menu */
@@ -201,10 +251,13 @@ export function openPauseModal(
     onMenu: () => void;
     onToggleSetting: (key: 'music' | 'sounds', value: SettingsData['music']) => void;
   }
-): HTMLElement {
+): ModalHandle {
   const backdrop = document.createElement('div');
   backdrop.className = 'hcr-modal-backdrop';
   backdrop.setAttribute('data-modal', 'pause');
+
+  let closed = false;
+  let releaseFocus = () => {};
 
   const render = () => {
     const s = getSave().settings;
@@ -217,13 +270,13 @@ export function openPauseModal(
         <div class="hcr-modal-body" style="display:flex;flex-direction:column;gap:12px;">
           <div class="hcr-settings-row">
             <span class="hcr-settings-label">MUSIC</span>
-            <button type="button" class="hcr-toggle js-toggle-music" role="switch" aria-checked="${s.music}">
+            <button type="button" class="hcr-toggle js-toggle-music" role="switch" aria-checked="${s.music}" aria-label="Music">
               <span class="hcr-toggle-knob"></span>
             </button>
           </div>
           <div class="hcr-settings-row">
             <span class="hcr-settings-label">SOUNDS</span>
-            <button type="button" class="hcr-toggle js-toggle-sounds" role="switch" aria-checked="${s.sounds}">
+            <button type="button" class="hcr-toggle js-toggle-sounds" role="switch" aria-checked="${s.sounds}" aria-label="Sounds">
               <span class="hcr-toggle-knob"></span>
             </button>
           </div>
@@ -252,9 +305,17 @@ export function openPauseModal(
     });
   };
 
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    releaseFocus();
+    backdrop.remove();
+  };
+
   render();
   host.appendChild(backdrop);
-  return backdrop;
+  releaseFocus = trapFocus(backdrop);
+  return { el: backdrop, close };
 }
 
 /** Ad-free Second Chance gem revive modal (once per run) */
@@ -266,7 +327,7 @@ export function openSecondChanceModal(
     onRevive: () => void;
     onSkip: () => void;
   }
-): HTMLElement {
+): ModalHandle {
   const backdrop = document.createElement('div');
   backdrop.className = 'hcr-modal-backdrop';
   backdrop.setAttribute('data-modal', 'second-chance');
@@ -303,8 +364,19 @@ export function openSecondChanceModal(
     reviveBtn.addEventListener('click', callbacks.onRevive);
   }
 
+  let closed = false;
+  let releaseFocus = () => {};
+
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    releaseFocus();
+    backdrop.remove();
+  };
+
   host.appendChild(backdrop);
-  return backdrop;
+  releaseFocus = trapFocus(backdrop);
+  return { el: backdrop, close };
 }
 
 /** Game Over Polaroid Snapshot screen matching 10_gameover_polaroid.jpg */
@@ -316,10 +388,13 @@ export function openGameOverOverlay(
     onTune: () => void;
     onMenu: () => void;
   }
-): HTMLElement {
+): ModalHandle {
   const overlay = document.createElement('div');
   overlay.className = 'hcr-gameover-overlay';
   overlay.setAttribute('data-modal', 'gameover');
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', 'Game Over');
 
   const reasonText =
     polaroid.reason === 'out_of_fuel'
@@ -336,25 +411,28 @@ export function openGameOverOverlay(
     polaroid.stunts.neckFlips > 0 ? `${polaroid.stunts.neckFlips}x NECK FLIP` : '',
   ].filter(Boolean);
 
+  const safePhotoUrl = safeImageDataUrl(polaroid.dataUrl);
+  const stageName = escapeHtml(polaroid.stageName);
+
   overlay.innerHTML = `
     <div class="hcr-gameover-layout">
       <div class="hcr-polaroid">
         <div class="hcr-polaroid-photo">
-          ${polaroid.dataUrl ? `<img src="${polaroid.dataUrl}" alt="Crash snapshot at ${polaroid.distance}m" />` : ''}
+          ${safePhotoUrl ? `<img src="${safePhotoUrl}" alt="Crash snapshot at ${Math.floor(polaroid.distance)}m" />` : ''}
           <div class="hcr-polaroid-stamp-top">
             <div class="hcr-polaroid-brand">CLAUDE CLIMB<br/>RACING</div>
             <div class="hcr-polaroid-dist">
               ${Math.floor(polaroid.distance)}m
-              <div class="hcr-polaroid-sub">IN ${polaroid.stageName}</div>
+              <div class="hcr-polaroid-sub">IN ${stageName}</div>
               <div class="hcr-polaroid-sub">(best: ${Math.floor(polaroid.bestDistance)}m)</div>
             </div>
           </div>
           <div class="hcr-polaroid-stunts">
-            ${stuntTags.map((t) => `<span>${t}</span>`).join('')}
+            ${stuntTags.map((t) => `<span>${escapeHtml(t)}</span>`).join('')}
           </div>
         </div>
         <div class="hcr-polaroid-foot">
-          <span>${polaroid.stageName}</span>
+          <span>${stageName}</span>
           <span>SNAPSHOT</span>
         </div>
       </div>
@@ -367,16 +445,16 @@ export function openGameOverOverlay(
         </div>
         <div class="hcr-go-row">
           <span class="mini-ico">${ICONS.gem}</span>
-          <span>+${formatSpacedNumber(polaroid.gemsEarned)} GEMS</span>
+          <span>+${escapeHtml(formatSpacedNumber(polaroid.gemsEarned))} GEMS</span>
         </div>
         <div class="hcr-go-row">
           <span class="mini-ico">${ICONS.coin}</span>
-          <span>+${formatSpacedNumber(polaroid.coinsEarned)} COINS</span>
+          <span>+${escapeHtml(formatSpacedNumber(polaroid.coinsEarned))} COINS</span>
         </div>
         ${
           polaroid.stunts.bonusCoins > 0
             ? `<div class="hcr-go-bonus-list">
-                 <span class="hcr-go-chip">STUNT BONUS: +${formatSpacedNumber(polaroid.stunts.bonusCoins)}</span>
+                 <span class="hcr-go-chip">STUNT BONUS: +${escapeHtml(formatSpacedNumber(polaroid.stunts.bonusCoins))}</span>
                </div>`
             : ''
         }
@@ -393,6 +471,17 @@ export function openGameOverOverlay(
   overlay.querySelector('.js-tune')!.addEventListener('click', callbacks.onTune);
   overlay.querySelector('.js-menu')!.addEventListener('click', callbacks.onMenu);
 
+  let closed = false;
+  let releaseFocus = () => {};
+
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    releaseFocus();
+    overlay.remove();
+  };
+
   host.appendChild(overlay);
-  return overlay;
+  releaseFocus = trapFocus(overlay);
+  return { el: overlay, close };
 }

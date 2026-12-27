@@ -73,6 +73,27 @@ describe('TerrainGenerator & ItemManager across all 5 stages', () => {
     }
   });
 
+  it('produces zero bridge exit-lip steps (<0.05m) and keeps landmarks outside gaps across multiple seeds', () => {
+    for (const stage of STAGE_LIST.filter((s) => s.hasBridges)) {
+      for (const seed of [0, 7, 42, 99, 1234]) {
+        const terrain = new TerrainGenerator(stage.id, seed);
+        const bridges = terrain.getBridgesInRange(0, 1500);
+        expect(bridges.length).toBeGreaterThanOrEqual(4);
+        for (const b of bridges) {
+          // Compare bridge rim height with solid ground 0.02m outside rim
+          const leftStep = Math.abs(terrain.getHeight(b.startX) - terrain.getHeight(b.startX - 0.02));
+          const rightStep = Math.abs(terrain.getHeight(b.endX) - terrain.getHeight(b.endX + 0.02));
+          expect(leftStep, `${stage.id} seed=${seed} bridge#${b.id} leftStep=${leftStep}`).toBeLessThan(0.05);
+          expect(rightStep, `${stage.id} seed=${seed} bridge#${b.id} rightStep=${rightStep}`).toBeLessThan(0.05);
+          expect(Math.abs(terrain.getHeight(b.startX) - b.startY)).toBeLessThan(0.05);
+          expect(Math.abs(terrain.getHeight(b.endX) - b.endY)).toBeLessThan(0.05);
+        }
+        // Target 1000m landmark should never sit inside a bridge gap
+        expect(terrain.isGap(stage.targetDistance)).toBe(false);
+      }
+    }
+  });
+
   it('cycles Seasons blend cleanly across 0..4 every 250m', () => {
     const seasons = new TerrainGenerator('seasons', 0);
     expect(seasons.getSeasonBlend(0)).toBeCloseTo(0, 4);
@@ -109,13 +130,16 @@ describe('TerrainGenerator & ItemManager across all 5 stages', () => {
         }
       }
 
-      // Live distanceToNextFuel decreases accurately as x approaches first fuel can
+      // Live distanceToNextFuel decreases accurately as x approaches and passes first fuel can
       const dStart = items.getDistanceToNextFuel(0);
       const dMid = items.getDistanceToNextFuel(fuels[0].x * 0.5);
       const dNear = items.getDistanceToNextFuel(fuels[0].x - 5);
+      const dAfter = items.getDistanceToNextFuel(fuels[0].x + 0.5);
       expect(dStart).toBe(Math.round(fuels[0].x));
       expect(dMid).toBe(Math.round(fuels[0].x - fuels[0].x * 0.5));
       expect(dNear).toBe(5);
+      // After passing first fuel can, indicator switches cleanly to second fuel can (no lingering 0m)
+      expect(dAfter).toBe(Math.round(fuels[1].x - (fuels[0].x + 0.5)));
 
       // Bridge stages have coins arched over the first bridge
       if (stage.hasBridges) {

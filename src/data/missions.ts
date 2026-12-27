@@ -12,7 +12,7 @@ export const MISSION_REFRESH_MS = 24 * 60 * 60 * 1000;
 export const MISSION_POOL: MissionTemplate[] = [
   {
     id: 'drive_1500',
-    title: 'DRIVE 1500 DISTANCE',
+    title: 'DRIVE 1500M DISTANCE',
     type: 'distance_total',
     target: 1500,
     rewardCoins: 15000,

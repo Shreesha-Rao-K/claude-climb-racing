@@ -2,9 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta
-      name="viewport"
-      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+      name="description"
+      content="Claude Climb Racing — an ad-free physics-driven 2D hill climbing racing game built with TypeScript, Planck.js (Box2D), and Canvas2D."
     />
     <meta name="theme-color" content="#101820" />
     <link
@@ -15,6 +16,11 @@
     <title>Claude Climb Racing</title>
   </head>
   <body>
+    <noscript>
+      <div style="padding:24px;font-family:system-ui,sans-serif;color:#eef5fa;background:#0e1720;text-align:center;">
+        Claude Climb Racing requires JavaScript to run the Box2D physics engine and Canvas2D renderer.
+      </div>
+    </noscript>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

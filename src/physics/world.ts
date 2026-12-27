@@ -31,7 +31,6 @@ export interface ContactEvents {
   maxWheelImpact: number;
   maxHeadImpact: number;
   headTouchedGround: boolean;
-  headContactNormalY: number;
 }
 
 export function createEmptyContactEvents(): ContactEvents {
@@ -42,7 +41,6 @@ export function createEmptyContactEvents(): ContactEvents {
     maxWheelImpact: 0,
     maxHeadImpact: 0,
     headTouchedGround: false,
-    headContactNormalY: 0,
   };
 }
 

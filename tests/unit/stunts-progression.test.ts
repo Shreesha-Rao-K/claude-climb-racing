@@ -37,6 +37,16 @@ describe('StuntDetector', () => {
     expect(detector.summary.airTimeCount).toBe(3);
     expect(detector.summary.bonusCoins).toBe(90);
     expect(detector.summary.maxAirTime).toBeGreaterThanOrEqual(1.9);
+    expect(detector.summary.totalAirTime).toBeGreaterThanOrEqual(1.9);
+
+    // Second jump accumulates into totalAirTime while keeping maxAirTime at peak
+    detector.update(dt, false, 0, false);
+    for (let i = 0; i < 20; i++) {
+      detector.update(dt, true, 0, false);
+    }
+    detector.update(dt, false, 0, false);
+    expect(detector.summary.totalAirTime).toBeGreaterThanOrEqual(2.8);
+    expect(detector.summary.maxAirTime).toBeLessThan(2.2);
   });
 
   it('triggers FLIP (+1000) for CW frontflip and BACKFLIP (+1000) for CCW backflip', () => {
@@ -130,8 +140,12 @@ describe('Progression economy & rewards', () => {
     expect(save.vehicleUpgrades.hill_climber[0]).toBe(5);
     expect(save.coins).toBe(0);
 
-    // Fresh save starts with 50 gems -> can buy 1 nitro (30 gems), cannot buy 2 (60 gems)
+    // Fresh save starts with 50 gems -> can buy 1 nitro (30 gems), cannot buy 2 (60 gems) or NaN/0/-1
     expect(buyBooster(save, 'nitro', 2).ok).toBe(false);
+    expect(buyBooster(save, 'nitro', Number.NaN).ok).toBe(false);
+    expect(buyBooster(save, 'nitro', 0).ok).toBe(false);
+    expect(buyBooster(save, 'nitro', -3).ok).toBe(false);
+    expect(save.gems).toBe(50);
     expect(buyBooster(save, 'nitro', 1).ok).toBe(true);
     expect(save.gems).toBe(20);
     expect(save.boosters.nitro).toBe(1);
@@ -160,6 +174,7 @@ describe('Progression economy & rewards', () => {
             backflips: 2,
             neckFlips: 1,
             maxAirTime: 1.5,
+            totalAirTime: 3.0,
             bonusCoins: 100,
           },
         },
@@ -173,6 +188,8 @@ describe('Progression economy & rewards', () => {
     expect(save.unlockedAchievements).toContain('casual_backflipper');
     expect(save.unlockedAchievements).toContain('bridge_hopper');
     expect(save.unlockedAchievements).toContain('neck_check');
+    // Cumulative air time uses totalAirTime (6 * 3.0 = 18s), not maxAirTime (6 * 1.5 = 9s)
+    expect(save.stats.totalAirTime).toBeCloseTo(18, 4);
 
     expect(countClaimableMissions(save, now)).toBe(4); // 3 missions + toolbox
     expect(canClaimToolbox(save, now)).toBe(true);
@@ -207,9 +224,72 @@ describe('Progression economy & rewards', () => {
     expect(equipCustomItem(save, 'pets', 'dog').ok).toBe(true);
     expect(save.custom.equipped.pet).toBe('dog');
 
-    // Daily supply crate free once per 24h
+    // Daily supply crate free once per 24h & resists backwards clock skew
     expect(exchangeShopItem(save, 'daily_free_crate', now).ok).toBe(true);
     expect(exchangeShopItem(save, 'daily_free_crate', now + 1000).ok).toBe(false);
+    expect(exchangeShopItem(save, 'daily_free_crate', now - 365 * 24 * 60 * 60 * 1000).ok).toBe(false);
     expect(exchangeShopItem(save, 'daily_free_crate', now + 24 * 60 * 60 * 1000 + 1).ok).toBe(true);
+
+    // Non-free exchanges & insufficient funds checks
+    save.coins = 0;
+    save.gems = 24;
+    expect(exchangeShopItem(save, 'gems_to_coins_sm', now).ok).toBe(false);
+    save.gems = 140;
+    expect(exchangeShopItem(save, 'gems_to_coins_sm', now).ok).toBe(true); // -25g, +15000c
+    expect(exchangeShopItem(save, 'gems_to_coins_lg', now).ok).toBe(true); // -80g, +60000c
+    expect(exchangeShopItem(save, 'gems_to_paint_55', now).ok).toBe(true); // -35g, +55p
+    expect(save.gems).toBe(0);
+    expect(save.coins).toBe(75000);
+    expect(save.paintTokens).toBe(57); // +2 from the two daily crates claimed above
+    expect(exchangeShopItem(save, 'coins_to_gems', now).ok).toBe(true); // -25000c, +30g
+    expect(exchangeShopItem(save, 'coins_to_paint', now).ok).toBe(true); // -18000c, +30p
+    expect(save.coins).toBe(32000);
+    expect(save.gems).toBe(30);
+    expect(save.paintTokens).toBe(87);
+  });
+
+  it('prevents upright neck-flip false positive and handles all remaining achievements', () => {
+    const detector = new StuntDetector();
+    detector.reset(0);
+    // Upright graze must NOT award NECK FLIP
+    const graze = detector.update(0.05, false, 0, true);
+    expect(graze.find((e) => e.kind === 'neck_flip')).toBeUndefined();
+    expect(detector.allowImmediateNeckFlip(0.2)).toBeNull();
+
+    // Test moon_grinder, globetrotter, numismatist, maxed_out
+    const now = new Date('2026-12-20T10:00:00Z').getTime();
+    const save = createDefaultSave(now);
+    save.unlockedStages = ['countryside', 'seasons', 'desert', 'arctic', 'moon'];
+    save.bestDistances.moon = 1200;
+    save.vehicleUpgrades.hill_climber = [13, 14, 16, 10];
+    updateStatsAfterRun(
+      save,
+      {
+        stageId: 'moon',
+        vehicleId: 'hill_climber',
+        distance: 1200,
+        coinsCollected: 5200,
+        gemsCollected: 5,
+        fuelCansCollected: 4,
+        bridgesCrossed: 0,
+        stunts: {
+          nitroUsed: 1,
+          airTimeCount: 5,
+          flips: 100,
+          backflips: 10,
+          neckFlips: 0,
+          maxAirTime: 4,
+          totalAirTime: 105,
+          bonusCoins: 1000,
+        },
+      },
+      now
+    );
+    expect(save.unlockedAchievements).toContain('moon_grinder');
+    expect(save.unlockedAchievements).toContain('globetrotter');
+    expect(save.unlockedAchievements).toContain('numismatist');
+    expect(save.unlockedAchievements).toContain('maxed_out');
+    expect(save.unlockedAchievements).toContain('airborn');
+    expect(save.unlockedAchievements).toContain('on_a_roll');
   });
 });

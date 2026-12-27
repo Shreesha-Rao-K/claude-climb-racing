@@ -40,13 +40,15 @@ import {
   GameRenderer,
 } from './render/renderer';
 import { openAchievementsModal } from './ui/achievementsModal';
-import { ICONS } from './ui/icons';
 import {
+  redrawVisibleCarouselPreviews,
   renderStageCarousel,
   renderVehicleCarousel,
   type PreviewDrawHooks,
 } from './ui/carousels';
 import { openCustomizeModal } from './ui/customizeModal';
+import type { ModalHandle } from './ui/dom';
+import { ICONS } from './ui/icons';
 import { createMenuShell, type MenuTab } from './ui/menuShell';
 import { openMissionsModal } from './ui/missionsModal';
 import {
@@ -68,7 +70,51 @@ declare global {
   }
 }
 
+interface StackedModal {
+  name: string;
+  handle: ModalHandle;
+}
+
+/** Fire-and-forget first-party visit log sent once per page load (never blocks offline play). */
+function logVisit(): void {
+  try {
+    if (typeof window === 'undefined') return;
+    if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') return;
+    const payload = JSON.stringify({
+      path: `${window.location.pathname}${window.location.search}`.slice(0, 200),
+      referer: (document.referrer || '').slice(0, 250),
+    });
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      const blob = new Blob([payload], { type: 'application/json' });
+      if (navigator.sendBeacon('/api/log-visit', blob)) {
+        return;
+      }
+    }
+    void fetch('/api/log-visit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+      keepalive: true,
+      credentials: 'same-origin',
+    }).catch(() => {
+      /* ignore offline / local-static failures */
+    });
+  } catch {
+    /* ignore visit logging failures */
+  }
+}
+
+function isSplashDismissKey(e: KeyboardEvent): boolean {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return false;
+  if (e.code === 'Space' || e.code === 'Enter') return true;
+  // Ignore Tab, Shift, modifiers, Arrows, Escape, Function keys so keyboard nav works
+  if (/^[a-zA-Z0-9]$/.test(e.key)) return true;
+  return false;
+}
+
 function bootstrap(): void {
+  logVisit();
+
   const appRoot = document.getElementById('app');
   if (!appRoot) {
     throw new Error('Missing #app root element');
@@ -126,9 +172,10 @@ function bootstrap(): void {
   );
   let splashActive = true;
   let audioUnlocked = false;
-  let activeModalEl: HTMLElement | null = null;
-  let activeModalName: string | null = null;
+  let modalStack: StackedModal[] = [];
+  let shopCleanup: (() => void) | null = null;
   let toastTimers: number[] = [];
+  let lastQuotaToastAt = 0;
 
   const showToast = (message: string) => {
     const el = document.createElement('div');
@@ -142,22 +189,53 @@ function bootstrap(): void {
     toastTimers.push(id);
   };
 
-  const commitSave = (next: SaveData) => {
+  const getTopModalName = (): string | null =>
+    modalStack.length > 0 ? modalStack[modalStack.length - 1].name : null;
+
+  const removeModalEntry = (name: string) => {
+    modalStack = modalStack.filter((m) => m.name !== name);
+  };
+
+  const popModal = () => {
+    const top = modalStack.pop();
+    if (top) {
+      top.handle.close();
+    }
+  };
+
+  const closeAllModals = () => {
+    // Pop top-down invoking every modal's cleanup callback (stops rAF/timers/focus traps)
+    while (modalStack.length > 0) {
+      const entry = modalStack.pop()!;
+      entry.handle.close();
+    }
+    modalHost.innerHTML = '';
+  };
+
+  const pushModal = (name: string, factory: () => ModalHandle, replaceStack = false) => {
+    if (replaceStack) {
+      closeAllModals();
+    } else if (modalStack.some((m) => m.name === name)) {
+      return;
+    }
+    const handle = factory();
+    modalStack.push({ name, handle });
+  };
+
+  const saveAndSync = (next: SaveData) => {
     save = next;
-    persistSave(save);
+    const ok = persistSave(save);
+    if (!ok) {
+      const now = Date.now();
+      if (now - lastQuotaToastAt > 10000) {
+        lastQuotaToastAt = now;
+        showToast('Storage full — progress may not save!');
+      }
+    }
     audio.setSettings({ music: save.settings.music, sounds: save.settings.sounds });
     if (controller.getMode() === 'menu') {
       menuShell.updateHeader(save, activeTab);
     }
-  };
-
-  const clearModal = () => {
-    if (activeModalEl) {
-      activeModalEl.remove();
-      activeModalEl = null;
-    }
-    modalHost.innerHTML = '';
-    activeModalName = null;
   };
 
   // Preview rendering hooks wrapping renderer's Canvas2D preview helpers with DPR scaling
@@ -208,7 +286,7 @@ function bootstrap(): void {
         audio.playFuelRefill();
         break;
       case 'low_fuel':
-        audio.playLowFuelBeep();
+        // Handled by audioEngine.updateEngine() cadence to prevent overlapping double beeps
         break;
       case 'stunt':
         audio.playStunt(ev.kind);
@@ -236,7 +314,15 @@ function bootstrap(): void {
     }
   };
 
+  const cleanupShopTimer = () => {
+    if (shopCleanup) {
+      shopCleanup();
+      shopCleanup = null;
+    }
+  };
+
   const renderMenuContent = () => {
+    cleanupShopTimer();
     menuShell.updateHeader(save, activeTab);
     if (activeTab === 'vehicle') {
       renderVehicleCarousel(menuShell.center, save, vehicleBrowseIdx, previewHooks, {
@@ -248,7 +334,7 @@ function bootstrap(): void {
         onSelectVehicle: (vehicleId: VehicleId) => {
           audio.playUiClick();
           save.selectedVehicle = vehicleId;
-          commitSave(save);
+          saveAndSync(save);
           renderMenuContent();
         },
         onUnlockVehicle: (vehicleId: VehicleId) => {
@@ -257,7 +343,7 @@ function bootstrap(): void {
             audio.playUpgrade();
             const vName = VEHICLES_BY_ID[vehicleId].name;
             showToast(`UNLOCKED ${vName}!`);
-            commitSave(save);
+            saveAndSync(save);
             renderMenuContent();
           } else {
             audio.playUiClick();
@@ -275,7 +361,7 @@ function bootstrap(): void {
         onSelectStage: (stageId: StageId) => {
           audio.playUiClick();
           save.selectedStage = stageId;
-          commitSave(save);
+          saveAndSync(save);
           renderMenuContent();
         },
         onUnlockStage: (stageId: StageId) => {
@@ -284,7 +370,7 @@ function bootstrap(): void {
             audio.playUpgrade();
             const sName = STAGES_BY_ID[stageId].name;
             showToast(`UNLOCKED ${sName}!`);
-            commitSave(save);
+            saveAndSync(save);
             renderMenuContent();
           } else {
             audio.playUiClick();
@@ -296,52 +382,41 @@ function bootstrap(): void {
       renderTunePanel(menuShell.center, save, {
         onOpenUpgradePopup: (vehicleId, slotIndex) => {
           audio.playUiClick();
-          clearModal();
-          activeModalName = 'upgrade-popup';
-          activeModalEl = openUpgradePopup(
-            modalHost,
-            save,
-            vehicleId,
-            slotIndex,
-            () => {
-              const res = buyUpgrade(save, vehicleId, slotIndex);
-              if (res.ok) {
-                audio.playUpgrade();
-                commitSave(save);
-                renderMenuContent();
-                if (res.newlyUnlockedAchievements?.length) {
-                  showToast('ACHIEVEMENT UNLOCKED!');
-                }
-                return true;
-              }
-              showToast(res.error ?? 'Not enough coins.');
-              return false;
-            },
-            () => {
-              activeModalEl = null;
-              activeModalName = null;
-            }
+          pushModal(
+            'upgrade-popup',
+            () =>
+              openUpgradePopup(
+                modalHost,
+                save,
+                vehicleId,
+                slotIndex,
+                () => {
+                  const res = buyUpgrade(save, vehicleId, slotIndex);
+                  if (res.ok) {
+                    audio.playUpgrade();
+                    saveAndSync(save);
+                    renderMenuContent();
+                    if (res.newlyUnlockedAchievements?.length) {
+                      showToast('ACHIEVEMENT UNLOCKED!');
+                    }
+                    return true;
+                  }
+                  showToast(res.error ?? 'Not enough coins.');
+                  return false;
+                },
+                () => removeModalEntry('upgrade-popup')
+              ),
+            true
           );
-        },
-        onBuyUpgrade: (vehicleId, slotIndex) => {
-          const res = buyUpgrade(save, vehicleId, slotIndex);
-          if (res.ok) {
-            audio.playUpgrade();
-            commitSave(save);
-            renderMenuContent();
-            return true;
-          }
-          showToast(res.error ?? 'Not enough coins.');
-          return false;
         },
       });
     } else if (activeTab === 'shop') {
-      renderShopPanel(menuShell.center, save, (offer) => {
+      shopCleanup = renderShopPanel(menuShell.center, save, (offer) => {
         const res = exchangeShopItem(save, offer.id);
         if (res.ok) {
           audio.playToolboxOpen();
           showToast(`CLAIMED ${offer.title}!`);
-          commitSave(save);
+          saveAndSync(save);
           renderMenuContent();
         } else {
           audio.playUiClick();
@@ -353,157 +428,170 @@ function bootstrap(): void {
 
   const openBoosters = () => {
     audio.playUiClick();
-    clearModal();
-    activeModalName = 'buy-booster';
-    activeModalEl = openBoosterModal(
-      modalHost,
-      () => save,
-      (boosterId: BoosterId, qty: number) => {
-        const res = buyBooster(save, boosterId, qty);
-        if (res.ok) {
-          audio.playUpgrade();
-          showToast(`BOUGHT ${qty}x ${boosterId.toUpperCase()}!`);
-          commitSave(save);
-          return true;
-        }
-        audio.playUiClick();
-        showToast(res.error ?? 'Not enough gems.');
-        return false;
-      },
-      () => {
-        activeModalEl = null;
-        activeModalName = null;
-      }
+    pushModal(
+      'buy-booster',
+      () =>
+        openBoosterModal(
+          modalHost,
+          () => save,
+          (boosterId: BoosterId, qty: number) => {
+            const res = buyBooster(save, boosterId, qty);
+            if (res.ok) {
+              audio.playUpgrade();
+              showToast(`BOUGHT ${qty}x ${boosterId.toUpperCase()}!`);
+              saveAndSync(save);
+              return true;
+            }
+            audio.playUiClick();
+            showToast(res.error ?? 'Not enough gems.');
+            return false;
+          },
+          () => removeModalEntry('buy-booster')
+        ),
+      true
     );
   };
 
   const openMissions = () => {
     audio.playUiClick();
     ensureMissionsFresh(save);
-    clearModal();
-    activeModalName = 'daily-missions';
-    activeModalEl = openMissionsModal(modalHost, () => save, {
-      onClaimMission: (missionId) => {
-        const res = claimMission(save, missionId);
-        if (res.ok && res.reward) {
-          audio.playToolboxOpen();
-          commitSave(save);
-          return res.reward;
-        }
-        showToast(res.error ?? 'Mission not complete.');
-        return null;
-      },
-      onClaimToolbox: () => {
-        const res = claimMissionToolbox(save);
-        if (res.ok && res.reward) {
-          audio.playToolboxOpen();
-          commitSave(save);
-          return res.reward;
-        }
-        showToast(res.error ?? 'Complete all 3 missions first.');
-        return null;
-      },
-      onClose: () => {
-        activeModalEl = null;
-        activeModalName = null;
-        menuShell.updateHeader(save, activeTab);
-      },
-    });
+    pushModal(
+      'daily-missions',
+      () =>
+        openMissionsModal(modalHost, () => save, {
+          onClaimMission: (missionId) => {
+            const res = claimMission(save, missionId);
+            if (res.ok && res.reward) {
+              audio.playToolboxOpen();
+              saveAndSync(save);
+              return res.reward;
+            }
+            showToast(res.error ?? 'Mission not complete.');
+            return null;
+          },
+          onClaimToolbox: () => {
+            const res = claimMissionToolbox(save);
+            if (res.ok && res.reward) {
+              audio.playToolboxOpen();
+              saveAndSync(save);
+              return res.reward;
+            }
+            showToast(res.error ?? 'Complete all 3 missions first.');
+            return null;
+          },
+          onClose: () => {
+            removeModalEntry('daily-missions');
+            menuShell.updateHeader(save, activeTab);
+          },
+        }),
+      true
+    );
   };
 
   const openAchievements = () => {
     audio.playUiClick();
-    clearModal();
-    activeModalName = 'achievements';
-    activeModalEl = openAchievementsModal(modalHost, save, {
-      onClose: () => {
-        activeModalEl = null;
-        activeModalName = null;
-      },
-    });
+    pushModal(
+      'achievements',
+      () =>
+        openAchievementsModal(modalHost, save, {
+          onClose: () => removeModalEntry('achievements'),
+        }),
+      true
+    );
   };
 
   const openCustomize = () => {
     audio.playUiClick();
-    clearModal();
-    activeModalName = 'customize';
-    activeModalEl = openCustomizeModal(modalHost, () => save, previewHooks, {
-      onBuyOrEquip: (category: CustomCategory, itemId: string) => {
-        const isOwned =
-          (category === 'vehicle' && save.custom.ownedPaints.includes(itemId as never)) ||
-          (category === 'driver' && save.custom.ownedDrivers.includes(itemId as never)) ||
-          (category === 'pets' && save.custom.ownedPets.includes(itemId as never)) ||
-          (category === 'pedals' && save.custom.ownedPedals.includes(itemId as never));
-
-        if (!isOwned) {
-          const uRes = unlockCustomItem(save, category, itemId);
-          if (!uRes.ok) {
+    pushModal(
+      'customize',
+      () =>
+        openCustomizeModal(modalHost, () => save, previewHooks, {
+          onUnlockItem: (category: CustomCategory, itemId: string) => {
+            const uRes = unlockCustomItem(save, category, itemId);
+            if (!uRes.ok) {
+              audio.playUiClick();
+              showToast(uRes.error ?? 'Not enough paint tokens.');
+              return { ok: false, reason: uRes.error };
+            }
+            audio.playUpgrade();
+            const name =
+              category === 'vehicle'
+                ? PAINTS_BY_ID[itemId as keyof typeof PAINTS_BY_ID]?.name
+                : category === 'driver'
+                  ? DRIVER_SKINS_BY_ID[itemId as keyof typeof DRIVER_SKINS_BY_ID]?.name
+                  : category === 'pets'
+                    ? PETS_BY_ID[itemId as keyof typeof PETS_BY_ID]?.name
+                    : PEDALS_BY_ID[itemId as keyof typeof PEDALS_BY_ID]?.name;
+            showToast(`UNLOCKED ${name ?? itemId}!`);
+            saveAndSync(save);
+            return { ok: true };
+          },
+          onCommitSelection: (sel) => {
+            const vId = save.selectedVehicle;
+            equipCustomItem(save, 'vehicle', sel.paint, vId);
+            equipCustomItem(save, 'driver', sel.driver, vId);
+            equipCustomItem(save, 'pets', sel.pet, vId);
+            equipCustomItem(save, 'pedals', sel.pedal, vId);
+            if (sel.paintTouched) {
+              save.custom.equipped.paintCustomized = {
+                ...save.custom.equipped.paintCustomized,
+                [vId]: true,
+              };
+            }
+            if (sel.driverTouched) {
+              save.custom.equipped.driverCustomized = true;
+            }
             audio.playUiClick();
-            showToast(uRes.error ?? 'Not enough paint tokens.');
-            return { ok: false, reason: uRes.error };
-          }
-          audio.playUpgrade();
-          const name =
-            category === 'vehicle'
-              ? PAINTS_BY_ID[itemId as keyof typeof PAINTS_BY_ID]?.name
-              : category === 'driver'
-                ? DRIVER_SKINS_BY_ID[itemId as keyof typeof DRIVER_SKINS_BY_ID]?.name
-                : category === 'pets'
-                  ? PETS_BY_ID[itemId as keyof typeof PETS_BY_ID]?.name
-                  : PEDALS_BY_ID[itemId as keyof typeof PEDALS_BY_ID]?.name;
-          showToast(`UNLOCKED ${name ?? itemId}!`);
-        }
-
-        const eRes = equipCustomItem(save, category, itemId, save.selectedVehicle);
-        if (eRes.ok) {
-          if (isOwned) audio.playUiClick();
-          commitSave(save);
-          return { ok: true };
-        }
-        return { ok: false, reason: eRes.error };
-      },
-      onClose: () => {
-        activeModalEl = null;
-        activeModalName = null;
-        renderMenuContent();
-      },
-    });
+            saveAndSync(save);
+            showToast('APPLIED!');
+          },
+          onClose: () => {
+            removeModalEntry('customize');
+            renderMenuContent();
+          },
+        }),
+      true
+    );
   };
 
   const openSettings = () => {
     audio.playUiClick();
-    clearModal();
-    activeModalName = 'settings';
-    activeModalEl = openSettingsModal(modalHost, () => save, {
-      onChangeSetting: <K extends keyof SettingsData>(key: K, value: SettingsData[K]) => {
-        audio.playUiClick();
-        save.settings[key] = value;
-        controller.updateSettings({ [key]: value });
-        commitSave(save);
-      },
-      onOpenAbout: () => {
-        audio.playUiClick();
-        openAboutModal(modalHost, () => {});
-      },
-      onResetSave: () => {
-        audio.playUiClick();
-        save = resetSave();
-        controller.setSave(save);
-        vehicleBrowseIdx = 0;
-        stageBrowseIdx = 0;
-        commitSave(save);
-        renderMenuContent();
-        showToast('SAVE RESET');
-      },
-      onClose: () => {
-        activeModalEl = null;
-        activeModalName = null;
-      },
-    });
+    pushModal(
+      'settings',
+      () =>
+        openSettingsModal(modalHost, () => save, {
+          onChangeSetting: <K extends keyof SettingsData>(key: K, value: SettingsData[K]) => {
+            audio.playUiClick();
+            save.settings[key] = value;
+            controller.updateSettings({ [key]: value });
+            saveAndSync(save);
+          },
+          onOpenAbout: () => {
+            audio.playUiClick();
+            // Push onto modal stack so duplicates are blocked and Escape pops About before Settings
+            pushModal('about', () =>
+              openAboutModal(modalHost, () => removeModalEntry('about'))
+            );
+          },
+          onResetSave: () => {
+            audio.playUiClick();
+            save = resetSave();
+            controller.setSave(save);
+            vehicleBrowseIdx = 0;
+            stageBrowseIdx = 0;
+            saveAndSync(save);
+            renderMenuContent();
+            showToast('SAVE RESET');
+          },
+          onClose: () => removeModalEntry('settings'),
+        }),
+      true
+    );
   };
 
   const openMenu = (tab?: MenuTab) => {
-    clearModal();
+    closeAllModals();
+    cleanupShopTimer();
     if (tab) activeTab = tab;
     controller.returnToMenu();
     audio.stopEngine();
@@ -515,7 +603,8 @@ function bootstrap(): void {
 
   const startGameplay = () => {
     audio.playUiClick();
-    clearModal();
+    closeAllModals();
+    cleanupShopTimer();
     menuShell.hide();
     audio.setDucked(false);
     audio.setMusicTrack('main');
@@ -546,7 +635,8 @@ function bootstrap(): void {
 
   const handleModeChange = (mode: GameMode) => {
     if (mode === 'running') {
-      clearModal();
+      closeAllModals();
+      cleanupShopTimer();
       menuShell.hide();
       audio.setDucked(false);
       audio.setMusicTrack('main');
@@ -556,54 +646,55 @@ function bootstrap(): void {
     if (mode === 'paused') {
       audio.stopEngine();
       audio.setDucked(true);
-      clearModal();
-      activeModalName = 'pause';
-      activeModalEl = openPauseModal(modalHost, () => save, {
-        onResume: () => {
-          audio.playUiClick();
-          controller.resume();
-        },
-        onRestart: () => {
-          startGameplay();
-        },
-        onTune: () => {
-          audio.playUiClick();
-          openMenu('tune');
-        },
-        onMenu: () => {
-          audio.playUiClick();
-          openMenu('vehicle');
-        },
-        onToggleSetting: (key, val) => {
-          audio.playUiClick();
-          save.settings[key] = val;
-          controller.updateSettings({ [key]: val });
-          commitSave(save);
-        },
-      });
+      pushModal(
+        'pause',
+        () =>
+          openPauseModal(modalHost, () => save, {
+            onResume: () => {
+              audio.playUiClick();
+              controller.resume();
+            },
+            onRestart: () => {
+              startGameplay();
+            },
+            onTune: () => {
+              audio.playUiClick();
+              openMenu('tune');
+            },
+            onMenu: () => {
+              audio.playUiClick();
+              openMenu('vehicle');
+            },
+            onToggleSetting: (key, val) => {
+              audio.playUiClick();
+              save.settings[key] = val;
+              controller.updateSettings({ [key]: val });
+              saveAndSync(save);
+            },
+          }),
+        true
+      );
       return;
     }
 
     if (mode === 'second_chance') {
       audio.stopEngine();
       audio.setDucked(true);
-      clearModal();
       const snap = controller.getSnapshot();
-      activeModalName = 'second-chance';
-      activeModalEl = openSecondChanceModal(
-        modalHost,
-        save,
-        snap.endReason ?? 'driver_down',
-        {
-          onRevive: () => {
-            audio.playUpgrade();
-            controller.useSecondChance();
-          },
-          onSkip: () => {
-            audio.playUiClick();
-            controller.skipSecondChance();
-          },
-        }
+      pushModal(
+        'second-chance',
+        () =>
+          openSecondChanceModal(modalHost, save, snap.endReason ?? 'driver_down', {
+            onRevive: () => {
+              audio.playUpgrade();
+              controller.useSecondChance();
+            },
+            onSkip: () => {
+              audio.playUiClick();
+              controller.skipSecondChance();
+            },
+          }),
+        true
       );
       return;
     }
@@ -611,7 +702,6 @@ function bootstrap(): void {
     if (mode === 'gameover') {
       audio.stopEngine();
       audio.setDucked(true);
-      clearModal();
       const polaroid: PolaroidData | null = controller.getLastPolaroid();
       const snap = controller.getSnapshot();
       const fallbackPolaroid: PolaroidData = polaroid ?? {
@@ -628,18 +718,22 @@ function bootstrap(): void {
         stunts: { ...snap.stunts },
         timestamp: Date.now(),
       };
-      activeModalName = 'gameover';
-      activeModalEl = openGameOverOverlay(modalHost, fallbackPolaroid, {
-        onRetry: startGameplay,
-        onTune: () => {
-          audio.playUiClick();
-          openMenu('tune');
-        },
-        onMenu: () => {
-          audio.playUiClick();
-          openMenu('vehicle');
-        },
-      });
+      pushModal(
+        'gameover',
+        () =>
+          openGameOverOverlay(modalHost, fallbackPolaroid, {
+            onRetry: startGameplay,
+            onTune: () => {
+              audio.playUiClick();
+              openMenu('tune');
+            },
+            onMenu: () => {
+              audio.playUiClick();
+              openMenu('vehicle');
+            },
+          }),
+        true
+      );
       return;
     }
   };
@@ -648,7 +742,14 @@ function bootstrap(): void {
     save,
     onSaveChange: (updated) => {
       save = updated;
-      persistSave(save);
+      const ok = persistSave(save);
+      if (!ok) {
+        const now = Date.now();
+        if (now - lastQuotaToastAt > 10000) {
+          lastQuotaToastAt = now;
+          showToast('Storage full — progress may not save!');
+        }
+      }
       if (controller.getMode() === 'menu') {
         menuShell.updateHeader(save, activeTab);
       }
@@ -672,6 +773,9 @@ function bootstrap(): void {
   const handleResize = () => {
     const size = renderer.resize(window.innerWidth, window.innerHeight);
     controller.setViewportSize(size.width, size.height);
+    if (controller.getMode() === 'menu' && (activeTab === 'vehicle' || activeTab === 'stage')) {
+      redrawVisibleCarouselPreviews(menuShell.center, save, previewHooks);
+    }
   };
   handleResize();
   window.addEventListener('resize', handleResize);
@@ -685,64 +789,120 @@ function bootstrap(): void {
     controller.setSplashDone();
     menuShell.show();
     renderMenuContent();
-    // Set desired track BEFORE unlock() so menuAudio.play() runs synchronously inside this gesture!
+    // Set desired track BEFORE unlock() so menuAudio.play() runs synchronously inside this gesture
     audio.setMusicTrack('menu');
     audio.unlock();
   };
 
-  const playBtn = splashEl.querySelector('[data-testid="splash-play-btn"]');
-  playBtn?.addEventListener('click', (e) => {
+  const onPlayBtnClick = (e: Event) => {
     e.stopPropagation();
     dismissSplash();
-  });
-  splashEl.addEventListener('click', () => dismissSplash());
-  window.addEventListener(
-    'pointerdown',
-    () => {
-      if (!splashActive) {
-        audioUnlocked = true;
-        audio.unlock();
-      }
-    },
-    { once: false, passive: true }
-  );
-  window.addEventListener('keydown', (e) => {
+  };
+  const onSplashClick = () => dismissSplash();
+  const playBtn = splashEl.querySelector('[data-testid="splash-play-btn"]');
+  playBtn?.addEventListener('click', onPlayBtnClick);
+  splashEl.addEventListener('click', onSplashClick);
+
+  const onWindowPointerDown = () => {
+    if (!splashActive) {
+      audioUnlocked = true;
+      audio.unlock();
+    }
+  };
+
+  const onWindowKeyDown = (e: KeyboardEvent) => {
     if (splashActive) {
+      if (!isSplashDismissKey(e)) return;
       if (e.code === 'Space' || e.code === 'Enter') {
         e.preventDefault();
       }
       dismissSplash();
       return;
     }
+
     audioUnlocked = true;
     audio.unlock();
-    if (e.code === 'Escape' && activeModalEl && controller.getMode() === 'menu') {
-      clearModal();
-    }
-  });
 
-  // Expose purely read-only state telemetry for verification & Playwright E2E assertions
-  window.__HCR_DEBUG__ = {
-    getState: () => {
-      const snap = controller.getSnapshot();
-      return {
-        ...snap,
-        splashActive,
-        audioUnlocked,
-        activeTab,
-        activeModal: activeModalName,
-        paintTokens: save.paintTokens,
-        unlockedVehicles: [...save.unlockedVehicles],
-        unlockedStages: [...save.unlockedStages],
-        vehicleUpgrades: { ...save.vehicleUpgrades },
-        settings: { ...save.settings },
-        boosters: { ...save.boosters },
-        playerId: save.playerId,
-        bestDistances: { ...save.bestDistances },
-      };
-    },
-    getHitRects: () => renderer.getHitRects(),
+    const mode = controller.getMode();
+    if (e.code === 'Escape') {
+      if (mode === 'menu' && modalStack.length > 0) {
+        e.preventDefault();
+        popModal();
+      } else if (mode === 'second_chance') {
+        e.preventDefault();
+        audio.playUiClick();
+        controller.skipSecondChance();
+      } else if (mode === 'gameover') {
+        e.preventDefault();
+        audio.playUiClick();
+        openMenu('vehicle');
+      }
+      return;
+    }
+
+    if (mode === 'menu' && modalStack.length === 0) {
+      if (activeTab === 'vehicle' && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) {
+        e.preventDefault();
+        const delta = e.code === 'ArrowRight' ? 1 : -1;
+        vehicleBrowseIdx = (vehicleBrowseIdx + delta + VEHICLE_LIST.length) % VEHICLE_LIST.length;
+        const hovered = VEHICLE_LIST[vehicleBrowseIdx];
+        if (save.unlockedVehicles.includes(hovered.id)) {
+          save.selectedVehicle = hovered.id;
+          saveAndSync(save);
+        }
+        audio.playUiClick();
+        renderMenuContent();
+      } else if (activeTab === 'stage' && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) {
+        e.preventDefault();
+        const total = STAGE_LIST.length + 1;
+        const delta = e.code === 'ArrowRight' ? 1 : -1;
+        stageBrowseIdx = (stageBrowseIdx + delta + total) % total;
+        if (stageBrowseIdx < STAGE_LIST.length) {
+          const hovered = STAGE_LIST[stageBrowseIdx];
+          if (save.unlockedStages.includes(hovered.id)) {
+            save.selectedStage = hovered.id;
+            saveAndSync(save);
+          }
+        }
+        audio.playUiClick();
+        renderMenuContent();
+      } else if (
+        e.code === 'Enter' &&
+        !(document.activeElement instanceof HTMLButtonElement)
+      ) {
+        e.preventDefault();
+        startGameplay();
+      }
+    }
   };
+
+  window.addEventListener('pointerdown', onWindowPointerDown, { passive: true });
+  window.addEventListener('keydown', onWindowKeyDown);
+
+  // Gate debug telemetry strictly to dev or explicit test builds (and omit playerId)
+  if (import.meta.env.DEV || import.meta.env.VITE_ENABLE_DEBUG === '1') {
+    window.__HCR_DEBUG__ = {
+      getState: () => {
+        const snap = controller.getSnapshot();
+        return {
+          ...snap,
+          splashActive,
+          audioUnlocked,
+          activeTab,
+          activeModal: getTopModalName(),
+          modalCount: modalStack.length,
+          paintTokens: save.paintTokens,
+          unlockedVehicles: [...save.unlockedVehicles],
+          unlockedStages: [...save.unlockedStages],
+          vehicleUpgrades: { ...save.vehicleUpgrades },
+          settings: { ...save.settings },
+          boosters: { ...save.boosters },
+          bestDistances: { ...save.bestDistances },
+        };
+      },
+      getHitRects: () => renderer.getHitRects(),
+    };
+  }
 
   // Main RAF loop
   let lastTime = performance.now();
@@ -784,13 +944,21 @@ function bootstrap(): void {
 
   rafId = window.requestAnimationFrame(tick);
 
-  window.addEventListener('beforeunload', () => {
+  const onBeforeUnload = () => {
     window.cancelAnimationFrame(rafId);
+    cleanupShopTimer();
+    closeAllModals();
     window.removeEventListener('resize', handleResize);
+    window.removeEventListener('pointerdown', onWindowPointerDown);
+    window.removeEventListener('keydown', onWindowKeyDown);
+    playBtn?.removeEventListener('click', onPlayBtnClick);
+    splashEl.removeEventListener('click', onSplashClick);
     for (const id of toastTimers) window.clearTimeout(id);
     controller.detachInput();
     audio.dispose();
-  });
+  };
+
+  window.addEventListener('beforeunload', onBeforeUnload);
 }
 
 bootstrap();

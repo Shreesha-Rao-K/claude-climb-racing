@@ -21,7 +21,7 @@
 
 **Claude Climb Racing** is an ad-free, open-source, browser-based physics racer inspired by classic 2D side-scrolling hill climbers. Every vehicle, terrain biome, suspension bridge, particle effect, icon, and HUD gauge is rendered procedurally on HTML5 Canvas2D and driven by a fixed-timestep **Box2D (Planck.js)** simulation.
 
-There are no accounts, no ads, no trackers, and no backend required — progress, upgrades, best distances, customization unlocks, and settings are saved locally in your browser via `localStorage`.
+There are no accounts, no ads, and no third-party ad trackers — gameplay progress, upgrades, best distances, customization unlocks, and settings are saved locally in your browser via `localStorage`. On page entry, a minimal server endpoint (`POST /api/log-visit`) records basic visit metadata (IP address, UTC timestamp, path, Vercel geo country/region, and User-Agent) viewable only by the site owner at the token-protected **`/ip-admin-log`** route.
 
 ---
 
@@ -129,7 +129,8 @@ npm run preview
 | Command | Description |
 | --- | --- |
 | `npm run dev` | Start the Vite development server |
-| `npm run typecheck` | Run TypeScript typechecking (`tsc --noEmit`) |
+| `npm run typecheck` | Run TypeScript typechecking for client & unit tests (`tsc --noEmit`) |
+| `npm run typecheck:api` | Run TypeScript typechecking for Vercel serverless API (`tsconfig.api.json`) |
 | `npm run build` | Typecheck and build production bundle into `dist/` |
 | `npm run preview` | Serve the production build on `http://localhost:4173` |
 | `npm test` | Run Vitest unit tests & headless Planck.js physics smoke tests |
@@ -140,6 +141,8 @@ npm run preview
 ## Project Structure
 
 ```text
+├── api/                    # Vercel serverless IP visit logger & protected /ip-admin-log viewer
+│   └── _lib/               # Shared store, rate limit, auth, sanitization helpers
 ├── docs/screenshots/       # Showcase screenshots for README
 ├── public/audio/           # Menu and gameplay soundtrack MP3s
 ├── src/
@@ -157,6 +160,7 @@ npm run preview
 │   └── e2e/                # Playwright end-to-end verification script
 ├── index.html
 ├── tsconfig.json
+├── tsconfig.api.json
 ├── vercel.json
 └── vite.config.ts
 ```
@@ -165,11 +169,19 @@ npm run preview
 
 ## Deployment (Vercel)
 
-This repository includes a ready-to-use [`vercel.json`](./vercel.json) configured for Vite static hosting with immutable caching on `/audio/*`:
+This repository includes a ready-to-use [`vercel.json`](./vercel.json) configured for Vite hosting (`base: '/'`), security headers (including CSP), stale-while-revalidate caching on `/audio/*`, and serverless routing for `/api/*` and `/ip-admin-log`:
 
 - **Framework Preset**: `Vite`
 - **Build Command**: `npm run build`
 - **Output Directory**: `dist`
+- **Environment Variable**: Set **`ADMIN_LOG_TOKEN`** in **Vercel → Project Settings → Environment Variables** (or in `.env.local` for local `npm run dev`). Without `ADMIN_LOG_TOKEN`, `/ip-admin-log` fails closed with HTTP `503`.
+
+### Visitor IP Admin Log (`/ip-admin-log`)
+- Upon page load, the client sends a lightweight fire-and-forget `POST /api/log-visit` beacon (rate-limited at 10 req / 60s per IP, max 2 KB body, same-origin check).
+- Visit entries (IP, UTC timestamp, path, country/region, User-Agent, referer) are stored with a **max 1,000-entry ring buffer** and **30-day TTL**:
+  - **Vercel production**: ephemeral **in-memory** buffer (resets on serverless cold starts and is not shared across concurrent instances). The store interface in `api/_lib/ipLogStore.ts` allows swapping in Upstash Redis / Vercel KV or Postgres later.
+  - **Local `npm run dev`**: persisted atomically to `.local/ip-admin-log.json` (gitignored).
+- Visit `/ip-admin-log` and authenticate with `ADMIN_LOG_TOKEN` (hashed `timingSafeEqual` + `HttpOnly; SameSite=Strict` signed session cookie, or `Authorization: Bearer <token>`) to view, export JSON/CSV, or clear logs. All admin responses enforce `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`, `X-Frame-Options: DENY`, and full HTML/CSV sanitization.
 
 Import the repository directly in [Vercel](https://vercel.com/new) and deploy.
 

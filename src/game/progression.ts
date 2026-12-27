@@ -133,8 +133,14 @@ export function buyBooster(
 ): ActionResult {
   const def = BOOSTERS_BY_ID[boosterId];
   if (!def) return { ok: false, error: 'Unknown booster.' };
-  const qty = Math.max(1, Math.min(20, Math.floor(quantity)));
+  if (!Number.isFinite(quantity) || quantity < 1) {
+    return { ok: false, error: 'Invalid quantity.' };
+  }
+  const qty = Math.min(20, Math.floor(quantity));
   const totalCost = def.gemCost * qty;
+  if (!Number.isFinite(totalCost) || totalCost < 0) {
+    return { ok: false, error: 'Invalid cost.' };
+  }
   if (save.gems < totalCost) {
     return { ok: false, error: 'Not enough gems.' };
   }
@@ -258,12 +264,17 @@ export function equipCustomItem(
     if (!save.custom.ownedPaints.includes(id)) return { ok: false, error: 'Paint is locked.' };
     const targetVehicle = vehicleId ?? save.selectedVehicle;
     save.custom.equipped.paint[targetVehicle] = id;
+    save.custom.equipped.paintCustomized = {
+      ...(save.custom.equipped.paintCustomized ?? {}),
+      [targetVehicle]: true,
+    };
     return { ok: true };
   }
   if (category === 'driver') {
     const id = itemId as DriverSkinId;
     if (!save.custom.ownedDrivers.includes(id)) return { ok: false, error: 'Driver skin is locked.' };
     save.custom.equipped.driver = id;
+    save.custom.equipped.driverCustomized = true;
     return { ok: true };
   }
   if (category === 'pets') {
@@ -288,9 +299,13 @@ export function getShopOfferCooldownRemaining(
 ): number {
   const offer = SHOP_OFFERS.find((o) => o.id === offerId);
   if (!offer || !offer.cooldownMs) return 0;
-  if (offer.id === 'daily_free_crate') {
-    const elapsed = now - (save.lastDailyChestAt ?? 0);
-    return elapsed >= offer.cooldownMs ? 0 : Math.max(0, offer.cooldownMs - elapsed);
+  if (offer.costCurrency === 'free' && offer.id === 'daily_free_crate') {
+    const lastClaim = Number.isFinite(save.lastDailyChestAt) ? save.lastDailyChestAt : 0;
+    if (lastClaim <= 0) return 0;
+    const elapsed = now - lastClaim;
+    // Clamp clock rollback safely to [0, cooldownMs] so future timestamps never lock out for years.
+    if (elapsed < 0) return offer.cooldownMs;
+    return elapsed >= offer.cooldownMs ? 0 : Math.min(offer.cooldownMs, offer.cooldownMs - elapsed);
   }
   return 0;
 }
@@ -344,12 +359,14 @@ export function updateStatsAfterRun(
   const totalRunCoins = Math.max(0, Math.floor(run.coinsCollected + run.stunts.bonusCoins));
   const totalRunGems = Math.max(0, Math.floor(run.gemsCollected));
 
+  const totalRunAir = Math.max(0, Number.isFinite(run.stunts.totalAirTime) ? run.stunts.totalAirTime : run.stunts.maxAirTime);
+
   save.stats.totalRaces += 1;
   save.stats.totalDistance += dist;
   save.stats.totalFlips += run.stunts.flips;
   save.stats.totalBackflips += run.stunts.backflips;
   save.stats.totalNeckFlips += run.stunts.neckFlips;
-  save.stats.totalAirTime += Math.max(0, run.stunts.maxAirTime);
+  save.stats.totalAirTime += totalRunAir;
   save.stats.totalCoins += totalRunCoins;
   save.stats.totalGems += totalRunGems;
   save.stats.totalFuelCans += Math.max(0, Math.floor(run.fuelCansCollected));
@@ -388,7 +405,7 @@ export function updateStatsAfterRun(
         next += totalRunCoins;
         break;
       case 'air_time_total':
-        next += Math.floor(Math.max(0, run.stunts.maxAirTime));
+        next += Math.floor(totalRunAir);
         break;
       case 'fuel_cans_total':
         next += Math.max(0, Math.floor(run.fuelCansCollected));

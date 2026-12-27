@@ -22,6 +22,13 @@ function normalizeDelta(delta: number): number {
   return d;
 }
 
+function wrapToPi(angle: number): number {
+  let a = angle % (Math.PI * 2);
+  if (a > Math.PI) a -= Math.PI * 2;
+  if (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
 /**
  * Tracks airborne time, flips (CW), backflips (CCW), and neck flips.
  * Angle convention: Canvas +Y DOWN clockwise-positive radians.
@@ -51,11 +58,21 @@ export class StuntDetector {
       backflips: 0,
       neckFlips: 0,
       maxAirTime: 0,
+      totalAirTime: 0,
       bonusCoins: 0,
     };
   }
 
   reset(initialAngle = 0): void {
+    this.resetAirState(initialAngle);
+    this.summary = this.createEmptySummary();
+  }
+
+  /**
+   * Clears transient airborne tracking (e.g. on Second Chance revive) while
+   * preserving accumulated stunt counts, air time, nitro count, and bonus coins.
+   */
+  resetAirState(initialAngle = 0): void {
     this.airborneDebounce = 0;
     this.airborne = false;
     this.currentAirTime = 0;
@@ -67,7 +84,6 @@ export class StuntDetector {
     this.backFlipThreshold = -FULL_FLIP_RAD;
     this.maxAbsAirRot = 0;
     this.neckFlipAwardedThisAir = false;
-    this.summary = this.createEmptySummary();
   }
 
   isAirborne(): boolean {
@@ -78,18 +94,24 @@ export class StuntDetector {
     return this.currentAirTime;
   }
 
+  getMaxAbsAirRotation(): number {
+    return this.maxAbsAirRot;
+  }
+
   recordNitroUsed(): void {
     this.summary.nitroUsed += 1;
   }
 
   /**
    * Call once per physics tick with current chassis angle (Canvas CW-positive).
+   * `headCrashImpact` must be true ONLY on genuine inverted/hard head impacts
+   * so upright grazes never trigger false Neck Flips.
    */
   update(
     dt: number,
     bothWheelsAirborne: boolean,
     chassisAngleCanvas: number,
-    headHitGround: boolean
+    headCrashImpact: boolean
   ): StuntEvent[] {
     const events: StuntEvent[] = [];
     if (!Number.isFinite(dt) || dt <= 0 || !Number.isFinite(chassisAngleCanvas)) {
@@ -108,6 +130,7 @@ export class StuntDetector {
       if (!this.airborne && this.airborneDebounce >= AIR_ENTER_DEBOUNCE) {
         this.airborne = true;
         this.currentAirTime = this.airborneDebounce;
+        this.summary.totalAirTime += this.airborneDebounce;
         this.airTimeStep = 0;
         this.airRotation = deltaAngle;
         this.frontFlipThreshold = FULL_FLIP_RAD;
@@ -116,6 +139,7 @@ export class StuntDetector {
         this.neckFlipAwardedThisAir = false;
       } else if (this.airborne) {
         this.currentAirTime += dt;
+        this.summary.totalAirTime += dt;
         this.airRotation += deltaAngle;
         if (Math.abs(this.airRotation) > this.maxAbsAirRot) {
           this.maxAbsAirRot = Math.abs(this.airRotation);
@@ -170,8 +194,8 @@ export class StuntDetector {
       }
     }
 
-    // Neck Flip check: head strikes ground after > 180 deg rotation.
-    if (headHitGround && !this.neckFlipAwardedThisAir && this.maxAbsAirRot >= Math.PI * 0.92) {
+    // Neck Flip check: genuine crash-level head impact after >= ~165 deg air rotation.
+    if (headCrashImpact && !this.neckFlipAwardedThisAir && this.maxAbsAirRot >= Math.PI * 0.92) {
       this.neckFlipAwardedThisAir = true;
       this.summary.neckFlips += 1;
       this.summary.bonusCoins += NECK_FLIP_BONUS;
@@ -194,7 +218,7 @@ export class StuntDetector {
       this.airRotation = 0;
       this.frontFlipThreshold = FULL_FLIP_RAD;
       this.backFlipThreshold = -FULL_FLIP_RAD;
-      if (!headHitGround) {
+      if (!headCrashImpact) {
         this.maxAbsAirRot = 0;
         this.neckFlipAwardedThisAir = false;
       }
@@ -204,12 +228,13 @@ export class StuntDetector {
   }
 
   /**
-   * Utility for head-impact checks during crash after partial/full rotation even when
-   * wheels were recently airborne.
+   * Crash-time Neck Flip check using wrapped angle orientation (never raw unwrapped angle)
+   * combined with airborne rotation delta since takeoff.
    */
-  allowImmediateNeckFlip(angleDeltaAbs: number): StuntEvent | null {
+  allowImmediateNeckFlip(chassisAngleCanvas: number): StuntEvent | null {
     if (this.neckFlipAwardedThisAir) return null;
-    if (Math.max(this.maxAbsAirRot, angleDeltaAbs) >= Math.PI * 0.92) {
+    const wrappedAbs = Math.abs(wrapToPi(chassisAngleCanvas));
+    if (this.maxAbsAirRot >= Math.PI * 0.92 || wrappedAbs >= Math.PI * 0.85) {
       this.neckFlipAwardedThisAir = true;
       this.summary.neckFlips += 1;
       this.summary.bonusCoins += NECK_FLIP_BONUS;

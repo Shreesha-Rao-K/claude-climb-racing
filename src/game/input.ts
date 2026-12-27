@@ -46,6 +46,11 @@ export class InputManager {
   private boundPointerMove = (e: PointerEvent) => this.handlePointerMove(e);
   private boundPointerUp = (e: PointerEvent) => this.handlePointerUp(e);
   private boundBlur = () => this.clear();
+  private boundVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.hidden) {
+      this.clear();
+    }
+  };
 
   setCallbacks(callbacks: InputCallbacks): void {
     this.callbacks = callbacks;
@@ -103,11 +108,16 @@ export class InputManager {
       window.addEventListener('keydown', this.boundKeyDown);
       window.addEventListener('keyup', this.boundKeyUp);
       window.addEventListener('blur', this.boundBlur);
+      window.addEventListener('pagehide', this.boundBlur);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.boundVisibilityChange);
     }
     el.addEventListener('pointerdown', this.boundPointerDown as EventListener);
     el.addEventListener('pointermove', this.boundPointerMove as EventListener);
     el.addEventListener('pointerup', this.boundPointerUp as EventListener);
     el.addEventListener('pointercancel', this.boundPointerUp as EventListener);
+    el.addEventListener('lostpointercapture', this.boundPointerUp as EventListener);
   }
 
   detach(): void {
@@ -115,12 +125,17 @@ export class InputManager {
       window.removeEventListener('keydown', this.boundKeyDown);
       window.removeEventListener('keyup', this.boundKeyUp);
       window.removeEventListener('blur', this.boundBlur);
+      window.removeEventListener('pagehide', this.boundBlur);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.boundVisibilityChange);
     }
     if (this.targetEl) {
       this.targetEl.removeEventListener('pointerdown', this.boundPointerDown as EventListener);
       this.targetEl.removeEventListener('pointermove', this.boundPointerMove as EventListener);
       this.targetEl.removeEventListener('pointerup', this.boundPointerUp as EventListener);
       this.targetEl.removeEventListener('pointercancel', this.boundPointerUp as EventListener);
+      this.targetEl.removeEventListener('lostpointercapture', this.boundPointerUp as EventListener);
       this.targetEl = null;
     }
     this.clear();
@@ -169,8 +184,9 @@ export class InputManager {
         e.preventDefault();
         break;
       case 'KeyR':
-        if (!e.repeat) {
+        if (!e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
           this.callbacks.onRestart?.();
+          e.preventDefault();
         }
         break;
       default:
@@ -211,13 +227,13 @@ export class InputManager {
     };
   }
 
-  private resolveZone(x: number, y: number): PointerZone | null {
+  private resolveZone(x: number, y: number, extraPad = 0): PointerZone | null {
     if (!this.hitRects) return null;
-    if (hitRect(x, y, this.hitRects.pause, 10)) return 'pause';
-    if (hitRect(x, y, this.hitRects.nitro, 12)) return 'nitro';
+    if (hitRect(x, y, this.hitRects.pause, 10 + extraPad * 0.25)) return 'pause';
+    if (hitRect(x, y, this.hitRects.nitro, 12 + extraPad * 0.6)) return 'nitro';
     if (this.showPedals) {
-      if (hitRect(x, y, this.hitRects.brake, 16)) return 'brake';
-      if (hitRect(x, y, this.hitRects.gas, 16)) return 'gas';
+      if (hitRect(x, y, this.hitRects.brake, 16 + extraPad)) return 'brake';
+      if (hitRect(x, y, this.hitRects.gas, 16 + extraPad)) return 'gas';
     }
     return null;
   }
@@ -247,10 +263,12 @@ export class InputManager {
   }
 
   private handlePointerMove(e: PointerEvent): void {
-    if (!this.pointerZones.has(e.pointerId)) return;
+    const held = this.pointerZones.get(e.pointerId);
+    if (!held) return;
     const pt = this.getCanvasPoint(e);
     if (!pt) return;
-    const zone = this.resolveZone(pt.x, pt.y);
+    // Generous +20px extra release hysteresis (+36px total on pedals) avoids jitter on bumpy hills.
+    const zone = this.resolveZone(pt.x, pt.y, 20);
     if (zone === 'gas' || zone === 'brake' || zone === 'nitro') {
       this.pointerZones.set(e.pointerId, zone);
     } else {

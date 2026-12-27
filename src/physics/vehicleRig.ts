@@ -151,7 +151,9 @@ export class VehicleRig {
   readonly neckJoint: RevoluteJoint;
 
   readonly paint: PaintId;
+  readonly paintCustomized: boolean;
   readonly driverSkin: DriverSkinId;
+  readonly driverCustomized: boolean;
   readonly pet: PetId;
 
   private readonly rearLocalAnchor: Vec2;
@@ -174,14 +176,22 @@ export class VehicleRig {
     levels: [number, number, number, number],
     stageFriction: number,
     boosters: Set<BoosterId>,
-    custom: { paint: PaintId; driverSkin: DriverSkinId; pet: PetId },
+    custom: {
+      paint: PaintId;
+      paintCustomized?: boolean;
+      driverSkin: DriverSkinId;
+      driverCustomized?: boolean;
+      pet: PetId;
+    },
     spawnX: number,
     groundYRear: number,
     groundYFront: number
   ) {
     this.def = def;
     this.paint = custom.paint;
+    this.paintCustomized = Boolean(custom.paintCustomized);
     this.driverSkin = custom.driverSkin;
+    this.driverCustomized = Boolean(custom.driverCustomized);
     this.pet = custom.pet;
     this.stats = computeVehicleStats(def, levels, stageFriction, boosters);
 
@@ -444,6 +454,14 @@ export class VehicleRig {
 
     this.resetHeadSnap();
     this.resetAntenna();
+    this.rpmNorm = 0;
+    this.boostNorm = 0;
+    this.petBob = 0;
+    this.petBobVel = 0;
+    this.petAngle = 0;
+    this.lastVyCanvas = 0;
+    this.nitroActive = false;
+    this.parachuteActive = false;
   }
 
   private resetAntenna(): void {
@@ -480,22 +498,31 @@ export class VehicleRig {
     const totalMass = this.getTotalMass();
 
     // 1. Ground wheel motor driving (Planck CCW positive => rolling RIGHT is NEGATIVE motorSpeed).
-    const gravTorqueScale = gravityMag < 5 ? 0.58 : 1.0;
+    const isLowGrav = gravityMag < 5;
+    const gravTorqueScale = isLowGrav
+      ? this.def.id === 'motocross_bike'
+        ? 0.42
+        : 0.56
+      : 1.0;
     const torqueBase = this.stats.engineTorque * gravTorqueScale;
+    const rearShare = isLowGrav && this.def.id === 'motocross_bike' ? 0.6 : this.stats.rearShare;
+    const frontShare = isLowGrav && this.def.id === 'motocross_bike' ? 0.5 : this.stats.frontShare;
     if (gas && !brake) {
       this.rearJoint.enableMotor(true);
       this.frontJoint.enableMotor(true);
-      this.rearJoint.setMaxMotorTorque(torqueBase * this.stats.rearShare);
-      this.frontJoint.setMaxMotorTorque(torqueBase * this.stats.frontShare);
+      this.rearJoint.setMaxMotorTorque(torqueBase * rearShare);
+      this.frontJoint.setMaxMotorTorque(torqueBase * frontShare);
       this.rearJoint.setMotorSpeed(-this.stats.maxMotorSpeed);
       this.frontJoint.setMotorSpeed(-this.stats.maxMotorSpeed);
 
       // Gentle wheelie pitch only when flat/nose-down; counter-damping keeps grounded driving controllable
       // (especially on low-gravity Moon where reaction torque otherwise flips straight off spawn!).
       if (!isAirborne) {
-        if (pAngle > 0.34) {
-          this.chassis.applyTorque(-(pAngle - 0.26) * 115 - pAngVel * 16, true);
-        } else if (gravityMag >= 5 && pAngle < 0.14 && pVel.x < 10) {
+        const pitchLimit = isLowGrav ? 0.2 : 0.34;
+        const holdRef = isLowGrav ? 0.12 : 0.26;
+        if (pAngle > pitchLimit) {
+          this.chassis.applyTorque(-(pAngle - holdRef) * (isLowGrav ? 140 : 115) - pAngVel * (isLowGrav ? 22 : 16), true);
+        } else if (!isLowGrav && pAngle < 0.14 && pVel.x < 10) {
           const wheelieScale = this.def.id === 'motocross_bike' ? 0.26 : 0.12;
           this.chassis.applyTorque(this.stats.airPitchTorque * wheelieScale, true);
         }
@@ -505,8 +532,8 @@ export class VehicleRig {
       this.frontJoint.enableMotor(true);
       const isReversing = pVel.x <= 1.2;
       const brakeMult = isReversing ? 0.78 : 1.15;
-      this.rearJoint.setMaxMotorTorque(torqueBase * Math.max(0.55, this.stats.rearShare) * brakeMult);
-      this.frontJoint.setMaxMotorTorque(torqueBase * Math.max(0.55, this.stats.frontShare) * brakeMult);
+      this.rearJoint.setMaxMotorTorque(torqueBase * Math.max(0.55, rearShare) * brakeMult);
+      this.frontJoint.setMaxMotorTorque(torqueBase * Math.max(0.55, frontShare) * brakeMult);
       this.rearJoint.setMotorSpeed(isReversing ? this.stats.maxMotorSpeed * 0.55 : 0);
       this.frontJoint.setMotorSpeed(isReversing ? this.stats.maxMotorSpeed * 0.55 : 0);
 
@@ -516,6 +543,21 @@ export class VehicleRig {
     } else {
       this.rearJoint.enableMotor(false);
       this.frontJoint.enableMotor(false);
+    }
+
+    // Soft WheelJoint upward travel bumper keeps tires from punching into the hood on hard bridge slams.
+    const upX = -Math.sin(pAngle);
+    const upY = Math.cos(pAngle);
+    const maxTravel = 0.28;
+    for (const joint of [this.rearJoint, this.frontJoint]) {
+      const trans = joint.getJointTranslation();
+      if (trans > maxTravel) {
+        const push = (trans - maxTravel) * 420 * (totalMass / 18);
+        this.chassis.applyForceToCenter(new Vec2(upX * push, upY * push), true);
+      } else if (trans < -0.45) {
+        const pull = (trans + 0.45) * 260 * (totalMass / 18);
+        this.chassis.applyForceToCenter(new Vec2(upX * pull, upY * pull), true);
+      }
     }
 
     // 2. Crisp mid-air pitch torque (separate from wheel traction feel).
@@ -717,7 +759,9 @@ export class VehicleRig {
       petBob: clampFinite(this.petBob, 0),
       petAngle: clampFinite(this.petAngle, 0),
       paint: this.paint,
+      paintCustomized: this.paintCustomized,
       driverSkin: this.driverSkin,
+      driverCustomized: this.driverCustomized,
       pet: this.pet,
       nitroActive: this.nitroActive,
       parachuteActive: this.parachuteActive,

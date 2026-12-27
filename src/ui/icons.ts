@@ -1,19 +1,14 @@
 /**
- * Crisp bespoke SVG icon library styled directly after the Hill Climb Racing reference UI.
+ * Crisp bespoke SVG icon library styled directly after the Claude Climb Racing UI.
  * All icons are inline SVGs so they stay razor-sharp at any DPI/viewport and work 100% offline.
  */
 
 export const ICONS = {
   coin: `
 <svg viewBox="0 0 32 32" class="hcr-svg" aria-hidden="true">
-  <defs>
-    <radialGradient id="coinGrad" cx="35%" cy="30%" r="70%">
-      <stop offset="0%" stop-color="#fff07a"/>
-      <stop offset="55%" stop-color="#f7c61e"/>
-      <stop offset="100%" stop-color="#b87d00"/>
-    </radialGradient>
-  </defs>
-  <circle cx="16" cy="16" r="14" fill="url(#coinGrad)" stroke="#17191a" stroke-width="2.6"/>
+  <circle cx="16" cy="16" r="14" fill="#d89c06" stroke="#17191a" stroke-width="2.6"/>
+  <circle cx="15.2" cy="15.2" r="11.2" fill="#f7c61e"/>
+  <circle cx="14.4" cy="14" r="8.2" fill="#ffe15c" opacity="0.55"/>
   <circle cx="16" cy="16" r="9.6" fill="none" stroke="#9e6700" stroke-width="2"/>
   <path d="M16 9.6l1.75 3.65 4 .55-2.9 2.8.7 4-3.55-1.9-3.55 1.9.7-4-2.9-2.8 4-.55z" fill="#fff4a3" stroke="#8f5900" stroke-width="0.9" stroke-linejoin="round"/>
   <ellipse cx="11.5" cy="9.5" rx="3.4" ry="1.8" transform="rotate(-28 11.5 9.5)" fill="rgba(255,255,255,0.65)"/>
@@ -234,12 +229,9 @@ export const ICONS = {
 
   tabStage: `
 <svg viewBox="0 0 44 44" class="hcr-svg" aria-hidden="true">
-  <clipPath id="stageOrbClip"><circle cx="22" cy="22" r="18"/></clipPath>
-  <g clip-path="url(#stageOrbClip)">
-    <rect x="2" y="2" width="40" height="40" fill="#7be8ff"/>
-    <path d="M2 27c10-6 18 2 28-6 6-5 10-4 14-2v23H2z" fill="#82dc2c" stroke="#1c2b12" stroke-width="2"/>
-    <path d="M2 31c10-6 18 2 28-6 6-5 10-4 14-2v19H2z" fill="#6f5236"/>
-  </g>
+  <circle cx="22" cy="22" r="18" fill="#7be8ff"/>
+  <path d="M4.2 25.5c8.5-4.5 16.5 2.5 26-4.5 4.2-3.1 7.3-3.5 9.5-2.5A18 18 0 0 1 4.2 25.5z" fill="#82dc2c" stroke="#1c2b12" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M5.6 29.8c8-3.8 15.8 2.2 24.8-4.4 3.4-2.5 6.2-3 8.1-2.3A18 18 0 0 1 5.6 29.8z" fill="#6f5236"/>
   <circle cx="22" cy="22" r="18" fill="none" stroke="#12181d" stroke-width="2.8"/>
   <ellipse cx="16" cy="11" rx="7" ry="3.5" transform="rotate(-22 16 11)" fill="rgba(255,255,255,0.45)"/>
 </svg>`,
@@ -480,45 +472,51 @@ export const ICONS = {
 </div>`,
 };
 
-export function vehicleMiniSvg(vehicleId: string, bodyColor = '#d91f26'): string {
+export function vehicleMiniSvg(vehicleId: string, bodyColor?: string): string {
+  const safeColor =
+    bodyColor && /^#[0-9a-fA-F]{3,8}$/.test(bodyColor) ? bodyColor : undefined;
   if (vehicleId === 'super_hill_climber') {
+    const c = safeColor ?? '#d91f26';
     return `
 <svg viewBox="0 0 64 38" class="hcr-svg" aria-hidden="true">
   <g stroke="#111" stroke-width="2" stroke-linejoin="round">
     <path d="M14 21l7-11h20l8 11" fill="none" stroke="#2c333b" stroke-width="2.6"/>
-    <path d="M10 21h40l5 4v5H10z" fill="${bodyColor}"/>
+    <path d="M10 21h40l5 4v5H10z" fill="${c}"/>
     <circle cx="19" cy="30" r="7" fill="#2d333b"/><circle cx="19" cy="30" r="3" fill="#9aa9b5"/>
     <circle cx="47" cy="30" r="7" fill="#2d333b"/><circle cx="47" cy="30" r="3" fill="#9aa9b5"/>
   </g>
 </svg>`;
   }
   if (vehicleId === 'motocross_bike') {
+    const c = safeColor ?? '#35c2e6';
     return `
 <svg viewBox="0 0 64 38" class="hcr-svg" aria-hidden="true">
   <g stroke="#111" stroke-width="2" stroke-linejoin="round">
-    <path d="M15 28l12-10h12l8 10M29 18l9-6 8 6" fill="none" stroke="#35c2e6" stroke-width="4"/>
+    <path d="M15 28l12-10h12l8 10M29 18l9-6 8 6" fill="none" stroke="${c}" stroke-width="4"/>
     <circle cx="17" cy="28" r="7.5" fill="#2d333b"/><circle cx="17" cy="28" r="3.2" fill="#9aa9b5"/>
     <circle cx="48" cy="28" r="7.5" fill="#2d333b"/><circle cx="48" cy="28" r="3.2" fill="#9aa9b5"/>
   </g>
 </svg>`;
   }
   if (vehicleId === 'automobile') {
+    const c = safeColor ?? '#2f5d38';
     return `
 <svg viewBox="0 0 64 38" class="hcr-svg" aria-hidden="true">
   <g stroke="#111" stroke-width="2" stroke-linejoin="round">
     <path d="M16 10c10-3 22-3 28 2" fill="none" stroke="#1d2420" stroke-width="3.5"/>
     <line x1="20" y1="11" x2="20" y2="23" stroke="#1d2420" stroke-width="2"/>
-    <path d="M14 21h28l10 6v3H14z" fill="#2f5d38"/>
+    <path d="M14 21h28l10 6v3H14z" fill="${c}"/>
     <circle cx="19" cy="29" r="7.5" fill="#4f3e2f"/><circle cx="19" cy="29" r="3.5" fill="#c79f4b"/>
     <circle cx="48" cy="30" r="6" fill="#4f3e2f"/><circle cx="48" cy="30" r="2.6" fill="#c79f4b"/>
   </g>
 </svg>`;
   }
+  const c = safeColor ?? '#d91f26';
   return `
 <svg viewBox="0 0 64 38" class="hcr-svg" aria-hidden="true">
   <g stroke="#111" stroke-width="2" stroke-linejoin="round">
     <line x1="12" y1="20" x2="6" y2="6" stroke="#181818" stroke-width="2"/>
-    <path d="M9 19h27l5-6 3 6h9l3 3v7H9z" fill="${bodyColor}"/>
+    <path d="M9 19h27l5-6 3 6h9l3 3v7H9z" fill="${c}"/>
     <circle cx="19" cy="29" r="7" fill="#2d333b"/><circle cx="19" cy="29" r="3" fill="#bac8d4"/>
     <circle cx="47" cy="29" r="7" fill="#2d333b"/><circle cx="47" cy="29" r="3" fill="#bac8d4"/>
   </g>
@@ -569,7 +567,7 @@ export function pedalThumbSvg(pedalId: string): string {
       return `<svg viewBox="0 0 60 66" class="hcr-svg"><path d="M16 10h28l4 46H12z" fill="#8fa2b0" stroke="#111" stroke-width="2.6" stroke-linejoin="round"/><circle cx="24" cy="22" r="3.8" fill="#1e2932"/><circle cx="36" cy="22" r="3.8" fill="#1e2932"/><circle cx="23" cy="36" r="4" fill="#1e2932"/><circle cx="37" cy="36" r="4" fill="#1e2932"/><circle cx="30" cy="48" r="3.4" fill="#1e2932"/></svg>`;
     case 'dino_paw':
     case 'dino':
-      return `<svg viewBox="0 0 60 66" class="hcr-svg"><g fill="#c82333" stroke="#111" stroke-width="2.5"><path d="M18 54c-4-12-2-28 12-28s16 16 12 28c-4 6-20 6-24 0z"/><circle cx="17" cy="18" r="6"/><circle cx="30" cy="12" r="6.5"/><circle cx="43" cy="18" r="6"/></g></svg>`;
+      return `<svg viewBox="0 0 60 66" class="hcr-svg"><g fill="#48b84c" stroke="#111" stroke-width="2.5"><path d="M18 54c-4-12-2-28 12-28s16 16 12 28c-4 6-20 6-24 0z"/><circle cx="17" cy="18" r="6"/><circle cx="30" cy="12" r="6.5"/><circle cx="43" cy="18" r="6"/></g></svg>`;
     case 'tread':
       return `<svg viewBox="0 0 60 66" class="hcr-svg"><rect x="10" y="14" width="40" height="38" rx="7" fill="#525a61" stroke="#111" stroke-width="2.8"/><path d="M15 24l10 6 10-6 10 6M15 36l10 6 10-6 10 6" fill="none" stroke="#1d2226" stroke-width="3.5" stroke-linecap="round"/></svg>`;
     case 'golden_harp':

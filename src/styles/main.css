@@ -1,4 +1,4 @@
-/* Hill Climb Racing Web Clone — Authentic Dark Garage Steel UI Theme */
+/* Claude Climb Racing — Authentic Dark Garage Steel UI Theme */
 :root {
   --font-display: 'Impact', 'Arial Narrow', 'Franklin Gothic Medium', 'Oswald', system-ui, sans-serif;
   --font-ui: 'Trebuchet MS', 'Segoe UI', system-ui, sans-serif;
@@ -324,7 +324,11 @@ button:disabled {
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: clamp(8px, 1.8vh, 16px) clamp(12px, 2.4vw, 28px) 0;
+  padding:
+    max(clamp(8px, 1.8vh, 16px), env(safe-area-inset-top))
+    max(clamp(12px, 2.4vw, 28px), env(safe-area-inset-right))
+    0
+    max(clamp(12px, 2.4vw, 28px), env(safe-area-inset-left));
   flex-shrink: 0;
 }
 
@@ -927,8 +931,21 @@ button:disabled {
   align-items: flex-end;
   justify-content: center;
   gap: clamp(3px, 0.5vw, 6px);
-  padding: clamp(24px, 4.5vh, 36px) clamp(8px, 2vw, 24px) clamp(10px, 2.2vh, 22px);
+  padding:
+    clamp(24px, 4.5vh, 36px)
+    max(clamp(8px, 2vw, 24px), env(safe-area-inset-right))
+    max(clamp(10px, 2.2vh, 22px), env(safe-area-inset-bottom))
+    max(clamp(8px, 2vw, 24px), env(safe-area-inset-left));
   flex-shrink: 0;
+}
+
+.hcr-bottombar-tabs {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: clamp(3px, 0.5vw, 6px);
+  flex: 4 1 0;
+  max-width: 696px;
 }
 
 .hcr-tab-btn {
@@ -1165,6 +1182,25 @@ button:disabled {
   min-height: 0;
   padding: clamp(12px, 2.2vh, 22px) clamp(14px, 2.8vw, 26px);
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #6b818d #182228;
+}
+
+.hcr-modal-body::-webkit-scrollbar,
+.hcr-custom-grid::-webkit-scrollbar {
+  width: 8px;
+}
+
+.hcr-modal-body::-webkit-scrollbar-track,
+.hcr-custom-grid::-webkit-scrollbar-track {
+  background: #182228;
+}
+
+.hcr-modal-body::-webkit-scrollbar-thumb,
+.hcr-custom-grid::-webkit-scrollbar-thumb {
+  background: #5f7582;
+  border-radius: 4px;
+  border: 1px solid #182228;
 }
 
 /* ==================== CHUNKY STEEL BUTTONS ==================== */
@@ -1384,8 +1420,8 @@ button:disabled {
 
 .hcr-missions-cards {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: clamp(10px, 2vw, 18px);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: clamp(8px, 1.5vw, 14px);
 }
 
 .hcr-mission-card {
@@ -1672,7 +1708,11 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: clamp(10px, 2vh, 22px);
+  padding:
+    max(clamp(10px, 2vh, 22px), env(safe-area-inset-top))
+    max(clamp(10px, 2vw, 22px), env(safe-area-inset-right))
+    max(clamp(10px, 2vh, 22px), env(safe-area-inset-bottom))
+    max(clamp(10px, 2vw, 22px), env(safe-area-inset-left));
   background: linear-gradient(180deg, #1b2831 0%, #111a20 100%);
   overflow: hidden;
 }
@@ -1742,6 +1782,8 @@ button:disabled {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   align-content: start;
+  scrollbar-width: thin;
+  scrollbar-color: #6b818d #182228;
 }
 
 .hcr-custom-item {
@@ -1770,6 +1812,11 @@ button:disabled {
 .hcr-custom-item.owned:not(.equipped) {
   background: #3d515e;
   border-color: #79b8d4;
+}
+
+.hcr-custom-item.previewing:not(.equipped) {
+  box-shadow: inset 0 0 0 2px #fde047, 0 0 12px rgba(250, 204, 21, 0.35);
+  border-color: #fde047;
 }
 
 .hcr-custom-item-art {
@@ -1837,11 +1884,52 @@ button:disabled {
 }
 
 .hcr-custom-canvas-wrap {
+  position: relative;
   flex: 1;
   min-height: 160px;
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.hcr-custom-pedal-preview {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 8px;
+  background: rgba(14, 22, 28, 0.86);
+  border: 2.5px solid #93d5f2;
+  border-radius: 8px;
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.6);
+}
+
+.hcr-custom-pedal-preview .pedal-art {
+  width: 48px;
+  height: 52px;
+  display: block;
+}
+
+.hcr-custom-pedal-preview .pedal-name {
+  font-size: 0.72rem;
+  color: #e0f2fe;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.hcr-custom-footer-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hcr-custom-footer-stack .js-unlock {
+  width: 100%;
+  font-size: clamp(0.88rem, 1.5vw, 1.1rem);
+  padding: 6px 12px;
 }
 
 #custom-preview-canvas {
@@ -1941,7 +2029,11 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: clamp(10px, 2vh, 22px);
+  padding:
+    max(clamp(10px, 2vh, 22px), env(safe-area-inset-top))
+    max(clamp(10px, 2vw, 22px), env(safe-area-inset-right))
+    max(clamp(10px, 2vh, 22px), env(safe-area-inset-bottom))
+    max(clamp(10px, 2vw, 22px), env(safe-area-inset-left));
   background: rgba(12, 22, 26, 0.62);
   backdrop-filter: blur(1.5px);
 }
@@ -2021,7 +2113,11 @@ button:disabled {
   pointer-events: none;
   font-size: clamp(0.75rem, 1.3vw, 0.96rem);
   color: #ffffff;
-  text-shadow: var(--shadow-outline-sm);
+  text-shadow: var(--shadow-outline);
+  background: rgba(10, 16, 22, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 5px;
+  padding: 4px 8px;
 }
 
 .hcr-polaroid-foot {
@@ -2131,7 +2227,58 @@ button:disabled {
   to { opacity: 1; transform: translateY(0); }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
 /* ==================== RESPONSIVE BREAKPOINTS ==================== */
+/* Short landscape phones (e.g. 844x390) */
+@media (max-height: 450px) {
+  .hcr-tune-card {
+    aspect-ratio: auto;
+    max-height: 170px;
+  }
+  .hcr-tune-icon {
+    width: 60px;
+    height: 54px;
+  }
+  .hcr-tune-card-slot::before,
+  .hcr-tune-card-slot::after {
+    display: none;
+  }
+  .hcr-preview-frame {
+    height: clamp(120px, 44vh, 175px);
+  }
+  .hcr-bottombar {
+    padding-top: 22px;
+    padding-bottom: max(6px, env(safe-area-inset-bottom));
+  }
+  .hcr-tab-btn {
+    height: 40px;
+    font-size: 1rem;
+  }
+  .hcr-tab-btn.active {
+    height: 46px;
+  }
+  .hcr-shop-card {
+    padding: 8px 8px;
+    gap: 4px;
+  }
+  .hcr-shop-card-icon {
+    width: 44px;
+    height: 36px;
+  }
+  .hcr-modal-panel {
+    max-height: 94vh;
+  }
+}
+
 /* Matches reference video aspect 1280x576 & shorter laptops */
 @media (max-height: 620px) {
   .hcr-preview-frame {
@@ -2172,10 +2319,10 @@ button:disabled {
     display: none;
   }
   .hcr-missions-cards {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .hcr-mission-card {
-    min-height: 118px;
+    min-height: 126px;
   }
   .hcr-ach-grid {
     grid-template-columns: 1fr;
@@ -2193,14 +2340,28 @@ button:disabled {
     height: 48px;
   }
   .hcr-custom-preview-col {
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
-    padding: 4px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 6px 4px 4px;
   }
   .hcr-custom-canvas-wrap {
-    min-height: 82px;
-    max-width: 170px;
+    min-height: 108px;
+    max-width: none;
+  }
+  .hcr-custom-pedal-preview {
+    right: 4px;
+    bottom: 4px;
+    padding: 4px 6px;
+  }
+  .hcr-custom-pedal-preview .pedal-art {
+    width: 34px;
+    height: 38px;
+  }
+  .hcr-custom-actions .hcr-btn {
+    min-height: 40px;
+    padding: 6px 10px;
+    font-size: 0.96rem;
   }
   .hcr-gameover-layout {
     grid-template-columns: 1fr;
@@ -2226,6 +2387,14 @@ button:disabled {
   .hcr-tab-btn.active {
     height: 52px;
   }
+  .hcr-missions-cards {
+    grid-template-columns: 1fr;
+  }
+  .hcr-booster-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    padding: 10px;
+  }
   .hcr-tune-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -2235,5 +2404,8 @@ button:disabled {
   }
   .hcr-topbar-actions {
     gap: 6px;
+  }
+  .hcr-shop-grid {
+    grid-template-columns: 1fr;
   }
 }

@@ -1,10 +1,10 @@
 import type { SaveData, VehicleId } from '../core/types';
 import { getUpgradeCost, VEHICLES_BY_ID } from '../data/vehicles';
+import { escapeHtml, trapFocus, type ModalHandle } from './dom';
 import { formatSpacedNumber, ICONS, tunePartIcon } from './icons';
 
 export interface TunePanelCallbacks {
   onOpenUpgradePopup: (vehicleId: VehicleId, slotIndex: 0 | 1 | 2 | 3) => void;
-  onBuyUpgrade: (vehicleId: VehicleId, slotIndex: 0 | 1 | 2 | 3) => boolean;
 }
 
 export function renderTunePanel(
@@ -50,12 +50,12 @@ export function renderTunePanel(
 
     card.innerHTML = `
       <div class="hcr-tune-cost outlined-sm ${maxed ? 'maxed' : ''}">
-        ${maxed ? '<span>MAXED</span>' : `<span class="mini-ico">${ICONS.coin}</span><span>${formatSpacedNumber(cost)}</span>`}
+        ${maxed ? '<span>MAXED</span>' : `<span class="mini-ico">${ICONS.coin}</span><span>${escapeHtml(formatSpacedNumber(cost))}</span>`}
       </div>
       <div class="hcr-tune-body">
         <div class="hcr-tune-bars" aria-hidden="true">${barsHtml}</div>
         <div class="hcr-tune-icon">${tunePartIcon(upg.key)}</div>
-        <span class="hcr-tune-part-name">${upg.label}</span>
+        <span class="hcr-tune-part-name">${escapeHtml(upg.label)}</span>
         <span class="hcr-tune-level">${currentLevel}/${upg.maxLevel}</span>
       </div>
     `;
@@ -78,7 +78,7 @@ export function openUpgradePopup(
   slotIndex: 0 | 1 | 2 | 3,
   onBuy: () => boolean,
   onClose: () => void
-): HTMLElement {
+): ModalHandle {
   const def = VEHICLES_BY_ID[vehicleId];
   const upg = def.upgrades[slotIndex];
   const currentLevel = save.vehicleUpgrades[vehicleId]?.[slotIndex] ?? 1;
@@ -91,15 +91,15 @@ export function openUpgradePopup(
   backdrop.setAttribute('data-modal', 'upgrade-popup');
 
   backdrop.innerHTML = `
-    <div class="hcr-modal-panel" role="dialog" aria-modal="true" aria-label="Upgrade ${upg.label}">
+    <div class="hcr-modal-panel" role="dialog" aria-modal="true" aria-label="Upgrade ${escapeHtml(upg.label)}">
       <div class="hcr-modal-header">
         <h2 class="hcr-modal-title">UPGRADE ?</h2>
         <button type="button" class="hcr-modal-close js-close" aria-label="Close">${ICONS.close}</button>
       </div>
       <div class="hcr-modal-body hcr-upgrade-popup-body">
         <div class="hcr-upgrade-part-head">
-          <h3 class="hcr-upgrade-part-title">${upg.label}</h3>
-          <p class="hcr-upgrade-part-desc">${upg.description}</p>
+          <h3 class="hcr-upgrade-part-title">${escapeHtml(upg.label)}</h3>
+          <p class="hcr-upgrade-part-desc">${escapeHtml(upg.description)}</p>
         </div>
         <div class="hcr-upgrade-big-ico">${tunePartIcon(upg.key)}</div>
         <div class="hcr-upgrade-stats-row outlined-sm">
@@ -112,20 +112,26 @@ export function openUpgradePopup(
               ? `<button type="button" class="hcr-btn green" disabled>MAX LEVEL</button>`
               : `<button type="button" class="hcr-btn ${canAfford ? 'gold' : 'red'} js-buy" data-upgrade-buy>
                    <span class="mini-ico">${ICONS.coin}</span>
-                   <span>${formatSpacedNumber(cost)}</span>
+                   <span>${escapeHtml(formatSpacedNumber(cost))}</span>
                  </button>`
           }
         </div>
         ${
           !maxed && !canAfford
-            ? `<div class="hcr-upgrade-part-desc" style="color:#fca5a5;">Not enough coins (need ${formatSpacedNumber(cost - save.coins)} more)</div>`
+            ? `<div class="hcr-upgrade-part-desc" style="color:#fca5a5;">Not enough coins (need ${escapeHtml(formatSpacedNumber(cost - save.coins))} more)</div>`
             : ''
         }
       </div>
     </div>
   `;
 
+  let closed = false;
+  let releaseFocus = () => {};
+
   const close = () => {
+    if (closed) return;
+    closed = true;
+    releaseFocus();
     backdrop.remove();
     onClose();
   };
@@ -145,5 +151,6 @@ export function openUpgradePopup(
   }
 
   host.appendChild(backdrop);
-  return backdrop;
+  releaseFocus = trapFocus(backdrop);
+  return { el: backdrop, close };
 }

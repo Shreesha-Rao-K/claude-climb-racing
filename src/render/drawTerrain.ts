@@ -137,8 +137,8 @@ function drawMoonSky(
     ctx.fill();
   }
 
-  // Earth hanging serenely over the lunar horizon
-  const ex = w * 0.76 - (camX * 0.02) % (w * 0.15);
+  // Earth hanging serenely over the lunar horizon (clamped gently, never wraps/snaps negatively)
+  const ex = clamp(w * 0.76 - camX * 0.015, w * 0.56, w * 0.84);
   const ey = h * 0.28;
   const er = Math.min(w, h) * 0.115;
 
@@ -426,12 +426,7 @@ export function drawTerrain(
   const crustThickness = 0.44;
   const outlineW = 0.095;
   const bottomY = viewBottomWorldY + 14;
-
-  // Compute deterministic deep soil gradient bounds across visible range
-  const soilGrad = ctx.createLinearGradient(0, viewTopWorldY + 1, 0, viewBottomWorldY + 3);
-  soilGrad.addColorStop(0, palette.soilTop);
-  soilGrad.addColorStop(0.55, lerpColor(palette.soilTop, palette.soilBottom, 0.55));
-  soilGrad.addColorStop(1, palette.soilBottom);
+  const pattern = drawDirt ? getSoilCraterPattern(ctx) : null;
 
   for (const span of spans) {
     const minX = span[0].x;
@@ -442,7 +437,7 @@ export function drawTerrain(
       drawDesertCacti(ctx, span, palette);
     }
 
-    // 2. Soil fill clipped polygon
+    // 2. Soil fill clipped polygon (terrain-anchored depth bands — never slides with camera!)
     ctx.save();
     ctx.beginPath();
     ctx.moveTo(span[0].x, bottomY);
@@ -451,12 +446,38 @@ export function drawTerrain(
     }
     ctx.lineTo(span[span.length - 1].x, bottomY);
     ctx.closePath();
-    ctx.fillStyle = soilGrad;
+    ctx.fillStyle = palette.soilBottom;
     ctx.fill();
 
     // Dark side cliff rim shading inside canyon edges
     ctx.save();
     ctx.clip();
+
+    // Terrain-following soil depth bands anchored strictly to the hilltop profile
+    const buildSurfacePath = () => {
+      ctx.beginPath();
+      ctx.moveTo(span[0].x, span[0].y);
+      for (let i = 1; i < span.length; i++) {
+        ctx.lineTo(span[i].x, span[i].y);
+      }
+    };
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    buildSurfacePath();
+    ctx.strokeStyle = lerpColor(palette.soilTop, palette.soilBottom, 0.68);
+    ctx.lineWidth = 17;
+    ctx.stroke();
+
+    buildSurfacePath();
+    ctx.strokeStyle = lerpColor(palette.soilTop, palette.soilBottom, 0.34);
+    ctx.lineWidth = 9.5;
+    ctx.stroke();
+
+    buildSurfacePath();
+    ctx.strokeStyle = palette.soilTop;
+    ctx.lineWidth = 4.2;
+    ctx.stroke();
 
     // Subtle shadowed band directly beneath grass crust (gives 3D overhang depth!)
     ctx.beginPath();
@@ -466,13 +487,16 @@ export function drawTerrain(
     }
     ctx.strokeStyle = 'rgba(20, 14, 8, 0.34)';
     ctx.lineWidth = 0.46;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
     ctx.stroke();
 
-    // 3. Recessed circular soil crater/pebble dimples (faithful to 05_play_fuel_coins.jpg!)
+    // 3. Recessed circular soil crater/pebble dimples (cached seamless 512x512 tile!)
     if (drawDirt) {
-      drawSoilCraters(ctx, minX, maxX, viewTopWorldY, viewBottomWorldY + 2, palette);
+      if (pattern) {
+        ctx.fillStyle = pattern;
+        ctx.fillRect(minX - 0.5, viewTopWorldY - 2, maxX - minX + 1, bottomY - viewTopWorldY + 4);
+      } else {
+        drawSoilCraters(ctx, minX, maxX, viewTopWorldY, viewBottomWorldY + 2, palette);
+      }
     }
 
     // Vertical dark rim on canyon drop-offs
@@ -496,7 +520,8 @@ export function drawTerrain(
     ctx.lineTo(span[span.length - 1].x, bottomY);
     ctx.stroke();
 
-    // 5. Grass/Snow/Sand/Regolith crust band along hilltop
+    // 5. Grass/Snow/Sand/Regolith crust band along hilltop (world-locked bevel, zero span-avg shimmer!)
+    ctx.save();
     ctx.beginPath();
     ctx.moveTo(span[0].x, span[0].y);
     for (let i = 1; i < span.length; i++) {
@@ -506,13 +531,21 @@ export function drawTerrain(
       ctx.lineTo(span[i].x, span[i].y + crustThickness);
     }
     ctx.closePath();
-
-    const avgY = span.reduce((sum, p) => sum + p.y, 0) / span.length;
-    const crustGrad = ctx.createLinearGradient(0, avgY - 1.5, 0, avgY + 2.5);
-    crustGrad.addColorStop(0, palette.grassTop);
-    crustGrad.addColorStop(1, palette.grassBottom);
-    ctx.fillStyle = crustGrad;
+    ctx.fillStyle = palette.grassBottom;
     ctx.fill();
+
+    ctx.clip();
+    ctx.beginPath();
+    for (let i = 0; i < span.length; i++) {
+      if (i === 0) ctx.moveTo(span[i].x, span[i].y);
+      else ctx.lineTo(span[i].x, span[i].y);
+    }
+    ctx.strokeStyle = palette.grassTop;
+    ctx.lineWidth = crustThickness * 1.15;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    ctx.restore();
 
     // Bright upper highlight lip (extra crisp pop!)
     ctx.beginPath();
@@ -552,6 +585,80 @@ export function drawTerrain(
   }
 }
 
+const SOIL_TILE_PX = 512;
+const SOIL_TILE_WORLD_METERS = 10.4; // 4 x 4 grid of 2.6m cells
+let cachedCraterTile: HTMLCanvasElement | null = null;
+const craterPatternByCtx = new WeakMap<CanvasRenderingContext2D, CanvasPattern | null>();
+
+function getSoilCraterTile(): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  if (cachedCraterTile) return cachedCraterTile;
+
+  const tile = document.createElement('canvas');
+  tile.width = SOIL_TILE_PX;
+  tile.height = SOIL_TILE_PX;
+  const tctx = tile.getContext('2d');
+  if (!tctx) return null;
+
+  const cells = 4;
+  const cellPx = SOIL_TILE_PX / cells;
+  for (let gx = 0; gx < cells; gx++) {
+    for (let gy = 0; gy < cells; gy++) {
+      const hVal = hash2(gx * 1.13 + 7.1, gy * 2.07 + 3.3);
+      if (hVal < 0.2) continue;
+      const cx = (gx + 0.2 + hash2(gx + 1, gy + 11) * 0.6) * cellPx;
+      const cy = (gy + 0.2 + hash2(gx + 17, gy + 2) * 0.6) * cellPx;
+      const r = (0.14 + hash2(gx + 5, gy + 29) * 0.21) * cellPx;
+
+      // Wrap-stamp across tile edges for completely seamless repeating soil dimples
+      for (let ox = -1; ox <= 1; ox++) {
+        for (let oy = -1; oy <= 1; oy++) {
+          const px = cx + ox * SOIL_TILE_PX;
+          const py = cy + oy * SOIL_TILE_PX;
+          if (px + r < 0 || px - r > SOIL_TILE_PX || py + r < 0 || py - r > SOIL_TILE_PX) {
+            continue;
+          }
+          tctx.fillStyle = 'rgba(18, 11, 5, 0.26)';
+          tctx.beginPath();
+          tctx.arc(px, py, r, 0, Math.PI * 2);
+          tctx.fill();
+
+          tctx.fillStyle = 'rgba(10, 6, 2, 0.24)';
+          tctx.beginPath();
+          tctx.arc(px, py, r * 0.96, Math.PI * 0.9, Math.PI * 1.85);
+          tctx.fill();
+
+          tctx.strokeStyle = 'rgba(255, 240, 215, 0.14)';
+          tctx.lineWidth = r * 0.14;
+          tctx.beginPath();
+          tctx.arc(px, py, r * 0.92, Math.PI * 0.08, Math.PI * 0.86);
+          tctx.stroke();
+        }
+      }
+    }
+  }
+
+  cachedCraterTile = tile;
+  return tile;
+}
+
+function getSoilCraterPattern(ctx: CanvasRenderingContext2D): CanvasPattern | null {
+  if (craterPatternByCtx.has(ctx)) {
+    return craterPatternByCtx.get(ctx) ?? null;
+  }
+  const tile = getSoilCraterTile();
+  if (!tile || typeof ctx.createPattern !== 'function') return null;
+  const pattern = ctx.createPattern(tile, 'repeat');
+  if (pattern && typeof DOMMatrix !== 'undefined' && typeof pattern.setTransform === 'function') {
+    const scale = SOIL_TILE_WORLD_METERS / SOIL_TILE_PX;
+    pattern.setTransform(new DOMMatrix().scale(scale, scale));
+    craterPatternByCtx.set(ctx, pattern);
+    return pattern;
+  }
+  craterPatternByCtx.set(ctx, null);
+  return null;
+}
+
 function drawSoilCraters(
   ctx: CanvasRenderingContext2D,
   minX: number,
@@ -560,6 +667,7 @@ function drawSoilCraters(
   maxY: number,
   palette: StagePalette
 ): void {
+  ctx.save();
   const cell = 2.6;
   const x0 = Math.floor(minX / cell);
   const x1 = Math.ceil(maxX / cell);
@@ -597,7 +705,7 @@ function drawSoilCraters(
       ctx.stroke();
     }
   }
-  ctx.globalAlpha = 1;
+  ctx.restore();
 }
 
 function drawGrassTufts(
@@ -755,12 +863,16 @@ export function drawBridges(
     ctx.lineTo(rightTopX, rightTopY + 0.18);
     ctx.stroke();
 
-    // Upper sagging handrail rope following plank deflection smoothly
+    // Upper sagging handrail rope anchored along each plank's surface normal
     if (bridge.planks.length > 0) {
+      const railH = postH * 0.62;
       const cablePts: Array<{ x: number; y: number }> = [{ x: leftTopX, y: leftTopY + 0.2 }];
       for (let i = 0; i < bridge.planks.length; i++) {
         const p = bridge.planks[i];
-        cablePts.push({ x: p.x, y: p.y - postH * 0.62 });
+        cablePts.push({
+          x: p.x + Math.sin(p.angle) * railH,
+          y: p.y - Math.cos(p.angle) * railH,
+        });
       }
       cablePts.push({ x: rightTopX, y: rightTopY + 0.2 });
 
@@ -770,8 +882,11 @@ export function drawBridges(
       ctx.beginPath();
       for (let i = 0; i < bridge.planks.length; i += 2) {
         const p = bridge.planks[i];
-        ctx.moveTo(p.x, p.y - postH * 0.62);
-        ctx.lineTo(p.x, p.y - p.halfH * 0.4);
+        const topPt = cablePts[i + 1];
+        const deckX = p.x + Math.sin(p.angle) * (p.halfH * 0.4);
+        const deckY = p.y - Math.cos(p.angle) * (p.halfH * 0.4);
+        ctx.moveTo(topPt.x, topPt.y);
+        ctx.lineTo(deckX, deckY);
       }
       ctx.stroke();
 
@@ -882,12 +997,17 @@ export function drawWorldLandmarks(
   bestDistance: number,
   signStep: number,
   palette: StagePalette,
-  time: number
+  time: number,
+  bridges: BridgeState[] = []
 ): void {
+  const inBridgeSpan = (wx: number) =>
+    bridges.some((b) => wx >= b.startX - 1.5 && wx <= b.endX + 1.5);
+
   const step = Math.max(50, signStep || 100);
   const startSign = Math.max(step, Math.floor(minWorldX / step) * step);
 
   for (let d = startSign; d <= maxWorldX; d += step) {
+    if (inBridgeSpan(d)) continue;
     const gy = getGroundY(d);
     if (!Number.isFinite(gy)) continue;
     if (d === targetDistance) continue; // Red flag owns target mark
@@ -895,7 +1015,7 @@ export function drawWorldLandmarks(
   }
 
   // Red 1000m goal pennant flag
-  if (targetDistance >= minWorldX - 4 && targetDistance <= maxWorldX + 4) {
+  if (targetDistance >= minWorldX - 4 && targetDistance <= maxWorldX + 4 && !inBridgeSpan(targetDistance)) {
     const gy = getGroundY(targetDistance);
     if (Number.isFinite(gy)) {
       drawTargetFlag(ctx, targetDistance, gy, `${targetDistance}m`, time);
@@ -903,7 +1023,12 @@ export function drawWorldLandmarks(
   }
 
   // Gold crown BEST distance marker flag
-  if (bestDistance >= 10 && bestDistance >= minWorldX - 4 && bestDistance <= maxWorldX + 4) {
+  if (
+    bestDistance >= 10 &&
+    bestDistance >= minWorldX - 4 &&
+    bestDistance <= maxWorldX + 4 &&
+    !inBridgeSpan(bestDistance)
+  ) {
     const gy = getGroundY(bestDistance);
     if (Number.isFinite(gy)) {
       drawBestFlag(ctx, bestDistance, gy, `${Math.round(bestDistance)}m`, time);
@@ -1071,14 +1196,14 @@ export function drawStagePreview(
       ctx.rect(i * bandW, 0, bandW + 0.5, h);
       ctx.clip();
       const pal = SEASON_PALETTES[SEASON_ORDER[i]];
-      renderSingleStageThumb(ctx, w, h, stage, pal, time + i);
+      renderSingleStageThumb(ctx, w, h, stage, pal, time + i, i);
       ctx.restore();
     }
     ctx.restore();
     return;
   }
 
-  renderSingleStageThumb(ctx, w, h, stage, stage.palette, time);
+  renderSingleStageThumb(ctx, w, h, stage, stage.palette, time, 0);
   ctx.restore();
 }
 
@@ -1088,9 +1213,10 @@ function renderSingleStageThumb(
   h: number,
   stage: StageDef,
   palette: StagePalette,
-  time: number
+  time: number,
+  seasonBlend = 0
 ): void {
-  drawSkyAndBackground(ctx, w, h, stage, palette, 2.5, 0, time, 0);
+  drawSkyAndBackground(ctx, w, h, stage, palette, 2.5, 0, time, seasonBlend);
 
   // Rolling iconic hill silhouette
   const pts: Array<{ x: number; y: number }> = [];

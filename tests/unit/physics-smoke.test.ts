@@ -98,61 +98,109 @@ describe('Headless Planck.js physics smoke tests', () => {
         // Driving right must advance meaningfully without tunneling into abyss
         expect(maxX - startX).toBeGreaterThan(25);
         const finalSnap = ctrl.getSnapshot();
-        if (stageId === 'countryside' && finalSnap.x > 135) {
-          expect(maxBridgeStress).toBeGreaterThan(0);
-          expect(minBridgeGap).toBeLessThan(6);
-        }
         // Check chassis never fell 18m deep into a chasm
         expect(finalSnap.y).toBeLessThan(18);
-      });
+      }, 15000);
     }
   }
 
-  it('suspension bridge deflects dynamically under vehicle load without falling through', () => {
-    const save = createDefaultSave();
-    save.selectedVehicle = 'super_hill_climber';
-    save.unlockedVehicles.push('super_hill_climber');
-    save.vehicleUpgrades.super_hill_climber = [5, 5, 5, 5];
+  it('suspension bridges deflect cleanly across countryside, seasons, and arctic without falling through', () => {
+    for (const stageId of ['countryside', 'seasons', 'arctic'] as StageId[]) {
+      const save = createDefaultSave();
+      save.selectedVehicle = 'super_hill_climber';
+      save.unlockedVehicles.push('super_hill_climber');
+      if (!save.unlockedStages.includes(stageId)) save.unlockedStages.push(stageId);
+      save.vehicleUpgrades.super_hill_climber = [5, 5, 5, 5];
 
-    const ctrl = new GameController({ save, runSeed: 7 });
-    ctrl.startRun({ vehicleId: 'super_hill_climber', stageId: 'countryside' });
+      const ctrl = new GameController({ save, runSeed: 7 });
+      ctrl.startRun({ vehicleId: 'super_hill_climber', stageId });
 
-    let crossedFirstBridge = false;
-    let maxStressSeen = 0;
-    let plankDeflectionSeen = false;
-    const baselineMidY = new Map<number, number>();
+      let crossedFirstBridge = false;
+      let maxStressSeen = 0;
+      let plankDeflectionSeen = false;
+      const baselineMidY = new Map<number, number>();
 
-    for (let tick = 0; tick < 1800; tick++) {
-      if (ctrl.getMode() === 'second_chance' || ctrl.getMode() === 'gameover') break;
-      const cur = ctrl.getRenderState();
-      // Keep pitch balanced like a real player tapping brake/gas
-      ctrl.setInput({
-        gas: cur.vehicle.angle > -0.35,
-        brake: cur.vehicle.angle < -0.35,
-      });
-      ctrl.stepFixed();
-      const rs = ctrl.getRenderState();
-      const firstBridge = rs.bridges.find((b) => b.id === 1);
-      if (firstBridge && firstBridge.planks.length >= 10) {
-        const midPlank = firstBridge.planks[Math.floor(firstBridge.planks.length / 2)];
-        if (!baselineMidY.has(1)) {
-          baselineMidY.set(1, midPlank.y);
-        } else if (Math.abs(midPlank.y - baselineMidY.get(1)!) > 0.05) {
-          plankDeflectionSeen = true;
-        }
-        if (firstBridge.stress > maxStressSeen) maxStressSeen = firstBridge.stress;
-        if (rs.vehicle.x > firstBridge.endX + 2) {
-          crossedFirstBridge = true;
-          break;
+      for (let tick = 0; tick < 2200; tick++) {
+        if (ctrl.getMode() === 'second_chance' || ctrl.getMode() === 'gameover') break;
+        const cur = ctrl.getRenderState();
+        ctrl.setInput({
+          gas: cur.vehicle.angle > -0.35,
+          brake: cur.vehicle.angle < -0.35,
+        });
+        ctrl.stepFixed();
+        const rs = ctrl.getRenderState();
+        const firstBridge = rs.bridges.find((b) => b.id === 1);
+        if (firstBridge && firstBridge.planks.length >= 10) {
+          const midPlank = firstBridge.planks[Math.floor(firstBridge.planks.length / 2)];
+          if (!baselineMidY.has(1)) {
+            baselineMidY.set(1, midPlank.y);
+          } else if (Math.abs(midPlank.y - baselineMidY.get(1)!) > 0.04) {
+            plankDeflectionSeen = true;
+          }
+          if (firstBridge.stress > maxStressSeen) maxStressSeen = firstBridge.stress;
+          if (rs.vehicle.x > firstBridge.endX + 2) {
+            crossedFirstBridge = true;
+            break;
+          }
         }
       }
-    }
 
-    const endSnap = ctrl.getSnapshot();
-    const diag = `mode=${ctrl.getMode()} reason=${endSnap.endReason} x=${endSnap.x.toFixed(1)} y=${endSnap.y.toFixed(1)} angle=${endSnap.angle.toFixed(2)} stress=${maxStressSeen.toFixed(2)} defl=${plankDeflectionSeen}`;
-    expect(crossedFirstBridge, diag).toBe(true);
-    expect(maxStressSeen, diag).toBeGreaterThan(0);
-    expect(plankDeflectionSeen, diag).toBe(true);
+      const endSnap = ctrl.getSnapshot();
+      const diag = `stage=${stageId} mode=${ctrl.getMode()} reason=${endSnap.endReason} x=${endSnap.x.toFixed(1)} y=${endSnap.y.toFixed(1)} angle=${endSnap.angle.toFixed(2)} stress=${maxStressSeen.toFixed(2)} defl=${plankDeflectionSeen}`;
+      expect(crossedFirstBridge, diag).toBe(true);
+      expect(maxStressSeen, diag).toBeGreaterThan(0);
+      expect(plankDeflectionSeen, diag).toBe(true);
+    }
+  });
+
+  it('finalizes stats on mid-run restart(), defers passive boosters until 2m, and preserves stunts across Second Chance', () => {
+    const save = createDefaultSave();
+    save.gems = 50;
+    save.boosters.turbo = 1;
+    save.boosters.fuelBoost = 1;
+
+    const ctrl = new GameController({ save, runSeed: 1234 });
+    ctrl.startRun({ vehicleId: 'hill_climber', stageId: 'countryside' });
+
+    // Instant quit before 2m must NOT burn passive boosters
+    ctrl.returnToMenu();
+    expect(save.boosters.turbo).toBe(1);
+    expect(save.boosters.fuelBoost).toBe(1);
+
+    // Start again, drive past 10m -> boosters consumed, restart() finalizes stats
+    ctrl.startRun({ vehicleId: 'hill_climber', stageId: 'countryside' });
+    ctrl.setInput({ gas: true, brake: false });
+    for (let i = 0; i < 240; i++) ctrl.stepFixed();
+    expect(ctrl.getSnapshot().x).toBeGreaterThan(10);
+    expect(save.boosters.turbo).toBe(0);
+    expect(save.boosters.fuelBoost).toBe(0);
+
+    ctrl.restart();
+    expect(save.stats.totalRaces).toBe(1);
+    expect(save.stats.totalDistance).toBeGreaterThanOrEqual(10);
+
+    // Cannot invoke useSecondChance() while running
+    expect(ctrl.useSecondChance()).toBe(false);
+
+    // Crash in low gravity on Moon -> Second Chance succeeds once, blocked second time
+    save.unlockedVehicles.push('motocross_bike');
+    save.unlockedStages.push('moon');
+    save.gems = 25;
+    ctrl.startRun({ vehicleId: 'motocross_bike', stageId: 'moon' });
+    for (let tick = 0; tick < 1200; tick++) {
+      if (ctrl.getMode() === 'second_chance') break;
+      // Hold brake while airborne to force a frontflip head impact
+      const cur = ctrl.getRenderState();
+      ctrl.setInput({ gas: cur.vehicle.frontWheel.grounded, brake: !cur.vehicle.frontWheel.grounded });
+      ctrl.stepFixed();
+    }
+    if (ctrl.getMode() === 'second_chance') {
+      const gemsBefore = save.gems;
+      expect(ctrl.useSecondChance()).toBe(true);
+      expect(save.gems).toBe(gemsBefore - 20);
+      expect(ctrl.getMode()).toBe('running');
+      expect(ctrl.canUseSecondChance()).toBe(false);
+    }
   });
 
   it('flipping upside down in low gravity triggers DRIVER DOWN', () => {

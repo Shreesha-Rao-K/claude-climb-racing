@@ -158,5 +158,16 @@ describe('Economy & reference data', () => {
       expect(ACHIEVEMENTS_BY_ID[ach.id]).toBe(ach);
       expect(ach.target).toBeGreaterThan(0);
     }
+    expect(ACHIEVEMENTS_BY_ID.airborn.title).toBe('AIRBORNE');
+    expect(MISSION_POOL.find((m) => m.id === 'drive_1500')?.title).toBe('DRIVE 1500M DISTANCE');
+    expect(PAINT_LIST.find((p) => p.id === 'classic_red')?.description).toContain('Claude Climb');
+    expect(getUpgradeCost('hill_climber', 0, 0)).toBeNull();
+    expect(getUpgradeCost('hill_climber', 0, Number.NaN)).toBeNull();
+    expect(getUpgradeCost('hill_climber', 0, Number.POSITIVE_INFINITY)).toBeNull();
+    expect(VEHICLES_BY_ID.motocross_bike.factoryLook?.paint?.primary).toBe('#24aee8');
+    expect(VEHICLES_BY_ID.automobile.factoryLook?.paint?.primary).toBe('#1f6f42');
+    expect(VEHICLES_BY_ID.automobile.factoryLook?.driverHatStyle).toBe('top_hat');
+    expect(STAGES_BY_ID.desert.bridgeStartDist).toBe(Number.POSITIVE_INFINITY);
+    expect(STAGES_BY_ID.moon.bridgeStartDist).toBe(Number.POSITIVE_INFINITY);
   });
 });

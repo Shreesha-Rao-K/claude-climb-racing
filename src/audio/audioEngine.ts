@@ -2,16 +2,26 @@ import { clamp } from '../core/rng';
 import type { AudioEngineAPI, SettingsData, VehicleId } from '../core/types';
 import { VEHICLES_BY_ID } from '../data/vehicles';
 
-const MENU_MUSIC_URL = './audio/menu-theme.mp3';
-const MAIN_MUSIC_URL = './audio/main-theme.mp3';
+const MENU_MUSIC_URL = '/audio/menu-theme.mp3';
+const MAIN_MUSIC_URL = '/audio/main-theme.mp3';
 
 const MENU_VOLUME = 0.42;
 const MAIN_VOLUME = 0.36;
 const DUCK_MULTIPLIER = 0.32;
 const CROSSFADE_STEP_MS = 40;
 const CROSSFADE_DURATION_MS = 480;
+const LOW_FUEL_COOLDOWN_MS = 1450;
 
 const PENTATONIC_RATIOS = [1, 1.1225, 1.2599, 1.4983, 1.6818, 2.0, 2.2449];
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
+
+function isContextInactive(ctx: AudioContext): boolean {
+  const state = ctx.state as string;
+  return state === 'suspended' || state === 'interrupted';
+}
 
 export class AudioEngine implements AudioEngineAPI {
   private ctx: AudioContext | null = null;
@@ -19,6 +29,7 @@ export class AudioEngine implements AudioEngineAPI {
   private musicEnabled = true;
   private soundsEnabled = true;
   private unlocked = false;
+  private silentUnlocked = false;
   private disposed = false;
   private ducked = false;
 
@@ -26,10 +37,12 @@ export class AudioEngine implements AudioEngineAPI {
   private mainAudio: HTMLAudioElement | null = null;
   private desiredTrack: 'menu' | 'main' | 'none' = 'none';
   private fadeTimer: ReturnType<typeof setInterval> | null = null;
+  private fadeGen = 0;
 
   // Continuous engine synthesizer nodes
   private engineOscMain: OscillatorNode | null = null;
   private engineOscSub: OscillatorNode | null = null;
+  private engineSubGain: GainNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
   private engineGain: GainNode | null = null;
   private engineActive = false;
@@ -39,12 +52,14 @@ export class AudioEngine implements AudioEngineAPI {
   private nitroFilter: BiquadFilterNode | null = null;
   private nitroGain: GainNode | null = null;
 
-  private lastLowFuelBeepAt = 0;
+  private lastLowFuelBeepAt = -LOW_FUEL_COOLDOWN_MS;
   private lastCreakAt = 0;
   private lastLandingAt = 0;
+  private visibilityHandler: (() => void) | null = null;
 
   constructor() {
     this.initMusicElements();
+    this.bindVisibilityHandler();
   }
 
   private initMusicElements(): void {
@@ -65,18 +80,81 @@ export class AudioEngine implements AudioEngineAPI {
     }
   }
 
+  private bindVisibilityHandler(): void {
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
+      return;
+    }
+    this.visibilityHandler = () => {
+      if (this.disposed || document.visibilityState !== 'visible' || !this.unlocked) return;
+      if (this.ctx && isContextInactive(this.ctx)) {
+        void this.ctx.resume().catch(() => {
+          /* wait for next gesture */
+        });
+      }
+      if (this.musicEnabled && this.desiredTrack !== 'none') {
+        const el = this.desiredTrack === 'menu' ? this.menuAudio : this.mainAudio;
+        if (el && el.paused) {
+          this.ensureTrackPlaying(this.desiredTrack);
+          this.startCrossfade();
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', this.visibilityHandler);
+  }
+
+  private playSilentUnlockBuffer(ctx: AudioContext): void {
+    if (this.silentUnlocked) return;
+    try {
+      const buffer = ctx.createBuffer(1, 1, ctx.sampleRate || 44100);
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(ctx.destination);
+      src.onended = () => {
+        try {
+          src.disconnect();
+        } catch {
+          // ignore
+        }
+      };
+      src.start(0);
+      this.silentUnlocked = true;
+    } catch {
+      // ignore
+    }
+  }
+
   public unlock(): void {
     if (this.disposed) return;
-    this.unlocked = true;
 
     const ctx = this.ensureContext();
-    if (ctx && ctx.state === 'suspended') {
-      void ctx.resume().catch(() => {
-        /* autoplay policy retry on next gesture */
-      });
+    const needsCtxResume = Boolean(ctx && isContextInactive(ctx));
+    const desiredEl =
+      this.desiredTrack === 'menu'
+        ? this.menuAudio
+        : this.desiredTrack === 'main'
+          ? this.mainAudio
+          : null;
+    const needsTrackPlay = Boolean(
+      this.musicEnabled && this.desiredTrack !== 'none' && desiredEl && desiredEl.paused
+    );
+
+    // Fast path: prevent keydown/pointer events from thrashing crossfade interval
+    if (this.unlocked && !needsCtxResume && !needsTrackPlay && this.silentUnlocked) {
+      return;
     }
 
-    if (this.musicEnabled && this.desiredTrack !== 'none') {
+    this.unlocked = true;
+
+    if (ctx) {
+      if (isContextInactive(ctx)) {
+        void ctx.resume().catch(() => {
+          /* autoplay policy retry on next gesture */
+        });
+      }
+      this.playSilentUnlockBuffer(ctx);
+    }
+
+    if (needsTrackPlay && this.desiredTrack !== 'none') {
       this.ensureTrackPlaying(this.desiredTrack);
       this.startCrossfade();
     }
@@ -103,7 +181,7 @@ export class AudioEngine implements AudioEngineAPI {
 
   private createNoiseBuffer(ctx: AudioContext): AudioBuffer {
     const sampleRate = ctx.sampleRate || 44100;
-    const len = sampleRate * 1.2;
+    const len = Math.max(1, Math.floor(sampleRate * 1.2));
     const buffer = ctx.createBuffer(1, len, sampleRate);
     const data = buffer.getChannelData(0);
     for (let i = 0; i < len; i++) {
@@ -118,7 +196,7 @@ export class AudioEngine implements AudioEngineAPI {
     this.soundsEnabled = settings.sounds;
 
     if (!this.soundsEnabled) {
-      this.stopEngine();
+      this.teardownEngineNodes();
     }
 
     if (musicChanged) {
@@ -135,11 +213,31 @@ export class AudioEngine implements AudioEngineAPI {
     if (this.disposed) return;
     if (this.desiredTrack === track) {
       if (this.musicEnabled && this.unlocked && track !== 'none') {
-        this.ensureTrackPlaying(track);
+        const el = track === 'menu' ? this.menuAudio : this.mainAudio;
+        if (el && el.paused) {
+          this.ensureTrackPlaying(track);
+          this.startCrossfade();
+        }
       }
       return;
     }
+
+    const prevTrack = this.desiredTrack;
     this.desiredTrack = track;
+
+    // Reset main theme to start cleanly on a fresh run (not Pause/Resume, where desiredTrack stays 'main')
+    if (track === 'main' && prevTrack !== 'main' && this.mainAudio) {
+      try {
+        this.mainAudio.currentTime = 0;
+      } catch {
+        // Ignore seek errors before metadata loads
+      }
+    }
+
+    if (track === 'menu' || track === 'none') {
+      this.teardownEngineNodes();
+    }
+
     if (this.musicEnabled && this.unlocked && track !== 'none') {
       this.ensureTrackPlaying(track);
     }
@@ -154,12 +252,27 @@ export class AudioEngine implements AudioEngineAPI {
 
   private ensureTrackPlaying(track: 'menu' | 'main'): void {
     const el = track === 'menu' ? this.menuAudio : this.mainAudio;
-    if (!el) return;
+    if (!el || this.disposed) return;
+    const expectedGen = this.fadeGen;
     if (el.paused) {
       const p = el.play();
-      if (p && typeof p.catch === 'function') {
-        p.catch(() => {
-          /* browser blocked autoplay until next gesture */
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          // If state changed while play() promise was pending, immediately pause orphaned element
+          const stillWanted =
+            !this.disposed &&
+            this.musicEnabled &&
+            this.unlocked &&
+            this.desiredTrack === track &&
+            expectedGen <= this.fadeGen;
+          if (!stillWanted && !el.paused) {
+            el.pause();
+          }
+        }).catch(() => {
+          // Browser blocked autoplay; allow next unlock gesture to retry
+          if (this.desiredTrack === track && !this.disposed) {
+            this.unlocked = false;
+          }
         });
       }
     }
@@ -170,6 +283,7 @@ export class AudioEngine implements AudioEngineAPI {
       clearInterval(this.fadeTimer);
       this.fadeTimer = null;
     }
+    const gen = ++this.fadeGen;
     if (!this.menuAudio && !this.mainAudio) return;
 
     const duckMul = this.ducked ? DUCK_MULTIPLIER : 1;
@@ -182,15 +296,30 @@ export class AudioEngine implements AudioEngineAPI {
         ? MAIN_VOLUME * duckMul
         : 0;
 
+    // Immediately pause tracks when music is globally turned off
+    if (!this.musicEnabled) {
+      if (this.menuAudio) {
+        this.menuAudio.volume = 0;
+        if (!this.menuAudio.paused) this.menuAudio.pause();
+      }
+      if (this.mainAudio) {
+        this.mainAudio.volume = 0;
+        if (!this.mainAudio.paused) this.mainAudio.pause();
+      }
+      return;
+    }
+
     const menuStart = this.menuAudio ? this.menuAudio.volume : 0;
     const mainStart = this.mainAudio ? this.mainAudio.volume : 0;
     const steps = Math.max(1, Math.round(CROSSFADE_DURATION_MS / CROSSFADE_STEP_MS));
     let step = 0;
 
     this.fadeTimer = setInterval(() => {
-      if (this.disposed) {
-        if (this.fadeTimer) clearInterval(this.fadeTimer);
-        this.fadeTimer = null;
+      if (this.disposed || gen !== this.fadeGen) {
+        if (gen === this.fadeGen && this.fadeTimer) {
+          clearInterval(this.fadeTimer);
+          this.fadeTimer = null;
+        }
         return;
       }
       step++;
@@ -217,7 +346,13 @@ export class AudioEngine implements AudioEngineAPI {
   }
 
   private ensureEngineNodes(ctx: AudioContext): boolean {
-    if (this.engineOscMain && this.engineOscSub && this.engineFilter && this.engineGain) {
+    if (
+      this.engineOscMain &&
+      this.engineOscSub &&
+      this.engineSubGain &&
+      this.engineFilter &&
+      this.engineGain
+    ) {
       return true;
     }
     try {
@@ -248,6 +383,7 @@ export class AudioEngine implements AudioEngineAPI {
 
       this.engineOscMain = oscMain;
       this.engineOscSub = oscSub;
+      this.engineSubGain = subGain;
       this.engineFilter = filter;
       this.engineGain = gain;
       return true;
@@ -286,6 +422,43 @@ export class AudioEngine implements AudioEngineAPI {
     }
   }
 
+  private teardownEngineNodes(): void {
+    this.engineActive = false;
+    const stopAndDisconnect = (node: AudioNode | null, stoppable = false) => {
+      if (!node) return;
+      if (stoppable && 'stop' in node && typeof (node as OscillatorNode).stop === 'function') {
+        try {
+          (node as OscillatorNode).stop();
+        } catch {
+          // Already stopped
+        }
+      }
+      try {
+        node.disconnect();
+      } catch {
+        // Already disconnected
+      }
+    };
+
+    stopAndDisconnect(this.engineOscMain, true);
+    stopAndDisconnect(this.engineOscSub, true);
+    stopAndDisconnect(this.engineSubGain);
+    stopAndDisconnect(this.engineFilter);
+    stopAndDisconnect(this.engineGain);
+    stopAndDisconnect(this.nitroSource, true);
+    stopAndDisconnect(this.nitroFilter);
+    stopAndDisconnect(this.nitroGain);
+
+    this.engineOscMain = null;
+    this.engineOscSub = null;
+    this.engineSubGain = null;
+    this.engineFilter = null;
+    this.engineGain = null;
+    this.nitroSource = null;
+    this.nitroFilter = null;
+    this.nitroGain = null;
+  }
+
   public updateEngine(params: {
     active: boolean;
     vehicleId: VehicleId;
@@ -300,7 +473,11 @@ export class AudioEngine implements AudioEngineAPI {
     }
 
     const ctx = this.ensureContext();
-    if (!ctx || ctx.state !== 'running') return;
+    if (!ctx) return;
+    if (isContextInactive(ctx)) {
+      void ctx.resume().catch(() => {});
+      return;
+    }
     if (!this.ensureEngineNodes(ctx)) return;
 
     this.engineActive = true;
@@ -339,7 +516,8 @@ export class AudioEngine implements AudioEngineAPI {
       if (this.engineOscMain.type !== waveMain) this.engineOscMain.type = waveMain;
       if (this.engineOscSub.type !== waveSub) this.engineOscSub.type = waveSub;
 
-      const baseFreq = vDef.enginePitchBase * (0.78 + rpm * pitchSpan + (params.nitroActive ? 0.35 : 0));
+      const baseFreq =
+        vDef.enginePitchBase * (0.78 + rpm * pitchSpan + (params.nitroActive ? 0.35 : 0));
       this.engineOscMain.frequency.setTargetAtTime(baseFreq, now, 0.045);
       this.engineOscSub.frequency.setTargetAtTime(baseFreq * subRatio, now, 0.045);
       this.engineFilter.frequency.setTargetAtTime(
@@ -361,11 +539,7 @@ export class AudioEngine implements AudioEngineAPI {
     }
 
     if (params.lowFuel) {
-      const ms = performance.now();
-      if (ms - this.lastLowFuelBeepAt > 1450) {
-        this.lastLowFuelBeepAt = ms;
-        this.playLowFuelBeep();
-      }
+      this.playLowFuelBeep();
     }
   }
 
@@ -386,8 +560,9 @@ export class AudioEngine implements AudioEngineAPI {
     if (this.disposed || !this.soundsEnabled || !this.unlocked) return null;
     const ctx = this.ensureContext();
     if (!ctx) return null;
-    if (ctx.state === 'suspended') {
+    if (isContextInactive(ctx)) {
       void ctx.resume().catch(() => {});
+      return null;
     }
     if (ctx.state !== 'running') return null;
     return ctx;
@@ -416,6 +591,14 @@ export class AudioEngine implements AudioEngineAPI {
     gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
     osc.connect(gain);
     gain.connect(ctx.destination);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch {
+        // ignore
+      }
+    };
     osc.start(t0);
     osc.stop(t0 + duration + 0.02);
   }
@@ -444,13 +627,22 @@ export class AudioEngine implements AudioEngineAPI {
     src.connect(filter);
     filter.connect(gain);
     gain.connect(ctx.destination);
+    src.onended = () => {
+      try {
+        src.disconnect();
+        filter.disconnect();
+        gain.disconnect();
+      } catch {
+        // ignore
+      }
+    };
     src.start(t0);
     src.stop(t0 + duration + 0.02);
   }
 
   public playCoin(combo = 0): void {
-    const ratio = PENTATONIC_RATIOS[Math.abs(Math.floor(combo)) % PENTATONIC_RATIOS.length];
-    const base = 780 * ratio;
+    const idx = clamp(Math.floor(combo), 0, PENTATONIC_RATIOS.length - 1);
+    const base = 780 * PENTATONIC_RATIOS[idx];
     this.playTone(base, base * 1.18, 0.085, 0.11, 'triangle', 0);
     this.playTone(base * 1.5, base * 1.52, 0.11, 0.06, 'sine', 0.032);
   }
@@ -468,12 +660,15 @@ export class AudioEngine implements AudioEngineAPI {
   }
 
   public playLowFuelBeep(): void {
+    const ms = nowMs();
+    if (ms - this.lastLowFuelBeepAt < LOW_FUEL_COOLDOWN_MS) return;
+    this.lastLowFuelBeepAt = ms;
     this.playTone(980, 960, 0.08, 0.075, 'square', 0);
     this.playTone(980, 960, 0.08, 0.075, 'square', 0.12);
   }
 
   public playLanding(intensity: number): void {
-    const ms = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const ms = nowMs();
     if (ms - this.lastLandingAt < 110) return;
     this.lastLandingAt = ms;
     const k = clamp(intensity, 0.15, 1);
@@ -482,7 +677,7 @@ export class AudioEngine implements AudioEngineAPI {
   }
 
   public playBridgeCreak(stress: number): void {
-    const ms = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const ms = nowMs();
     if (ms - this.lastCreakAt < 210) return;
     this.lastCreakAt = ms;
     const k = clamp(stress, 0.15, 1);
@@ -544,9 +739,14 @@ export class AudioEngine implements AudioEngineAPI {
 
   public dispose(): void {
     this.disposed = true;
+    this.fadeGen++;
     if (this.fadeTimer) {
       clearInterval(this.fadeTimer);
       this.fadeTimer = null;
+    }
+    if (this.visibilityHandler && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.visibilityHandler);
+      this.visibilityHandler = null;
     }
     if (this.menuAudio) {
       this.menuAudio.pause();
@@ -558,25 +758,13 @@ export class AudioEngine implements AudioEngineAPI {
       this.mainAudio.src = '';
       this.mainAudio = null;
     }
-    try {
-      this.engineOscMain?.stop();
-      this.engineOscSub?.stop();
-      this.nitroSource?.stop();
-    } catch {
-      // Already stopped
-    }
-    this.engineOscMain = null;
-    this.engineOscSub = null;
-    this.engineFilter = null;
-    this.engineGain = null;
-    this.nitroSource = null;
-    this.nitroFilter = null;
-    this.nitroGain = null;
+    this.teardownEngineNodes();
 
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
       this.ctx = null;
     }
+    this.noiseBuffer = null;
   }
 }
 

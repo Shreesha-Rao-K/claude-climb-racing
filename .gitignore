@@ -11,6 +11,9 @@ legacy-draft/
 # Vercel local metadata
 .vercel/
 
+# Local IP admin log storage
+.local/
+
 # Environment files
 .env
 .env.*

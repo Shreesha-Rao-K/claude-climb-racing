@@ -176,11 +176,9 @@ export function drawScreenFloatingTexts(
     const remaining = 1 - clamp(ft.life / (ft.maxLife || 1), 0, 1);
     const pop = remaining > 0.84 ? 1 + (remaining - 0.84) * 1.6 : 1;
     const alpha = remaining < 0.28 ? remaining / 0.28 : 1;
-    // gameController supplies normalized 0..1 screen coords; support pixel coords too
-    const rawX = ft.screenX ?? 0.64;
-    const rawY = ft.screenY ?? 0.42;
-    const x = rawX <= 1.5 ? rawX * w : rawX;
-    const y = rawY <= 1.5 ? rawY * h : rawY;
+    // screenX/screenY contract is strictly normalized 0..1 viewport coordinates
+    const x = (ft.screenX ?? 0.62) * w;
+    const y = (ft.screenY ?? 0.42) * h;
     const baseSize = clamp(Math.min(w, h) * 0.088, 30, 62) * ft.scale * pop;
 
     ctx.save();

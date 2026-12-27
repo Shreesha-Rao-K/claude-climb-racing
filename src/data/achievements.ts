@@ -93,7 +93,7 @@ export const ACHIEVEMENT_LIST: AchievementDef[] = [
   },
   {
     id: 'airborn',
-    title: 'AIRBORN',
+    title: 'AIRBORNE',
     description: 'Spend 100 seconds flying in mid-air.',
     target: 100,
     rewardCoins: 15000,

@@ -68,14 +68,22 @@ export function renderWorldScene(
   } = {}
 ): { scale: number; minWorldX: number; maxWorldX: number } {
   const palette = resolveStagePalette(state.stage, state.seasonBlend);
-  const camX = overrides.camX ?? state.camera.x + state.camera.shakeX;
+  const isPortrait = w < h;
+  const rawCamX = overrides.camX ?? state.camera.x + state.camera.shakeX;
+  // In portrait viewports, cap horizontal camera lead so the vehicle + antenna stay fully inside the frame
+  const camX =
+    overrides.camX === undefined && isPortrait
+      ? Math.min(rawCamX, state.vehicle.x + 1.6)
+      : rawCamX;
   const camY = overrides.camY ?? state.camera.y + state.camera.shakeY;
   const zoom = overrides.zoomOverride ?? state.camera.zoom;
   const scale = computeScalePxPerMeter(w, h, zoom);
 
-  // Offset vehicle comfortably left-of-center (~26% from left edge) during active play,
+  // Offset vehicle comfortably left-of-center (~27% landscape, ~34% portrait),
   // or dead-center inside Polaroid snapshots!
-  const anchorX = overrides.anchorScreenX ?? (overrides.camX !== undefined ? w * 0.5 : w * 0.27);
+  const anchorX =
+    overrides.anchorScreenX ??
+    (overrides.camX !== undefined ? w * 0.5 : isPortrait ? w * 0.34 : w * 0.27);
   const anchorY = overrides.anchorScreenY ?? h * 0.54;
 
   // 1. Sky & parallax scenery
@@ -130,7 +138,8 @@ export function renderWorldScene(
     state.hud.bestDistance,
     state.signStep || 100,
     palette,
-    state.time
+    state.time,
+    state.bridges
   );
 
   // 5. Collectibles: gold coins (5/25/100/500), blue gems, red fuel jerrycans
@@ -200,7 +209,6 @@ export class GameRenderer {
 
     ctx.save();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
 
     // 1. World scene (sky, parallax, terrain, bridges, signs, items, vehicle, particles)
     renderWorldScene(ctx, w, h, state);

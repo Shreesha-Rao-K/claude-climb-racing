@@ -114,7 +114,8 @@ export class TerrainPhysicsManager {
     if (endX < -18) return;
 
     const clampedStart = Math.max(-18, startX);
-    const vertices: Vec2[] = [];
+    const rawXs: number[] = [];
+    const pinnedRims = new Set<number>();
 
     // Sample finely around bridge edges so cliff walls sit crisply right under anchors.
     const nearBridges = this.terrain.getBridgesInRange(clampedStart - 2, endX + 2);
@@ -129,18 +130,74 @@ export class TerrainPhysicsManager {
 
     let x = clampedStart;
     while (x < endX - 1e-4) {
-      vertices.push(new Vec2(x, canvasToPhysicsY(this.terrain.getHeight(x))));
+      rawXs.push(x);
       x += stepAt(x);
     }
-    vertices.push(new Vec2(endX, canvasToPhysicsY(this.terrain.getHeight(endX))));
+    rawXs.push(endX);
+
+    // Pin exact bridge cliff rim vertices so physics lips match planks & renderer 1:1.
+    for (const b of nearBridges) {
+      if (b.startX >= clampedStart && b.startX <= endX) {
+        rawXs.push(b.startX);
+        pinnedRims.add(b.startX);
+      }
+      if (b.endX >= clampedStart && b.endX <= endX) {
+        rawXs.push(b.endX);
+        pinnedRims.add(b.endX);
+      }
+    }
+    rawXs.sort((a, b) => a - b);
+
+    // Deduplicate consecutive points < 0.025m apart (prevents Box2D ChainShape b2_linearSlop asserts).
+    const filteredXs: number[] = [];
+    for (const rx of rawXs) {
+      if (filteredXs.length === 0) {
+        filteredXs.push(rx);
+        continue;
+      }
+      const prev = filteredXs[filteredXs.length - 1];
+      if (rx - prev < 0.025) {
+        if (pinnedRims.has(rx) && !pinnedRims.has(prev)) {
+          filteredXs[filteredXs.length - 1] = rx;
+        }
+        continue;
+      }
+      filteredXs.push(rx);
+    }
+
+    const vertices = filteredXs.map((vx) => {
+      for (const b of nearBridges) {
+        if (Math.abs(vx - b.startX) < 1e-6) return new Vec2(b.startX, canvasToPhysicsY(b.startY));
+        if (Math.abs(vx - b.endX) < 1e-6) return new Vec2(b.endX, canvasToPhysicsY(b.endY));
+      }
+      return new Vec2(vx, canvasToPhysicsY(this.terrain.getHeight(vx)));
+    });
 
     if (vertices.length < 2) return;
 
     const chain = new ChainShape(vertices, false);
+    const v0 = vertices[0];
+    const v1 = vertices[1];
+    const vLast = vertices[vertices.length - 1];
+    const vPrevLast = vertices[vertices.length - 2];
+
+    // Clamp ghost vertices out of canyon gaps to prevent sharp downward ghost normals on chunk edges.
     const prevX = clampedStart - TERRAIN_SAMPLE_STEP;
+    const prevVec = this.terrain.isGap(prevX)
+      ? new Vec2(v0.x - (v1.x - v0.x), v0.y - (v1.y - v0.y))
+      : new Vec2(prevX, canvasToPhysicsY(this.terrain.getHeight(prevX)));
+
     const nextX = endX + TERRAIN_SAMPLE_STEP;
-    chain.setPrevVertex(new Vec2(prevX, canvasToPhysicsY(this.terrain.getHeight(prevX))));
-    chain.setNextVertex(new Vec2(nextX, canvasToPhysicsY(this.terrain.getHeight(nextX))));
+    const nextVec = this.terrain.isGap(nextX)
+      ? new Vec2(vLast.x + (vLast.x - vPrevLast.x), vLast.y + (vLast.y - vPrevLast.y))
+      : new Vec2(nextX, canvasToPhysicsY(this.terrain.getHeight(nextX)));
+
+    if (Vec2.distanceSquared(prevVec, v0) >= 0.0025) {
+      chain.setPrevVertex(prevVec);
+    }
+    if (Vec2.distanceSquared(nextVec, vLast) >= 0.0025) {
+      chain.setNextVertex(nextVec);
+    }
 
     const body = this.world.createBody({ type: 'static' });
     body.createFixture({
@@ -196,8 +253,8 @@ export class TerrainPhysicsManager {
         angle,
         linearDamping: 1.8,
         angularDamping: 4.5,
-        bullet: true,
-        allowSleep: false,
+        bullet: false,
+        allowSleep: true,
       });
 
       body.createFixture({
@@ -304,21 +361,41 @@ export class TerrainPhysicsManager {
   /**
    * Applies vertical rope-cable restoring forces so dynamic bridge planks sag
    * gracefully under vehicle weight, ripple realistically, and never collapse.
+   * Distant settled bridges stay asleep with CCD disabled to save CPU.
    */
-  applyBridgeCables(): void {
+  applyBridgeCables(vehicleX = 0): void {
     for (const bridge of this.bridges.values()) {
+      const near =
+        vehicleX >= bridge.plan.startX - 28 && vehicleX <= bridge.plan.endX + 28;
       let maxDeflection = 0;
       const n = bridge.planks.length;
+      let anyMoving = false;
       for (let i = 0; i < n; i++) {
         const plank = bridge.planks[i];
+        const pos = plank.body.getPosition();
+        const vel = plank.body.getLinearVelocity();
+        const dy = plank.restY - pos.y;
+        const dx = plank.restX - pos.x;
+        const deflection = Math.abs(dy);
+        if (deflection > maxDeflection) maxDeflection = deflection;
+        if (deflection > 0.025 || Math.abs(dx) > 0.025 || vel.lengthSquared() > 0.008) {
+          anyMoving = true;
+        }
+      }
+
+      const active = near || anyMoving;
+      for (let i = 0; i < n; i++) {
+        const plank = bridge.planks[i];
+        if (plank.body.isBullet() !== near) {
+          plank.body.setBullet(near);
+        }
+        if (!active) continue;
+
         const pos = plank.body.getPosition();
         const vel = plank.body.getLinearVelocity();
         const mass = Math.max(0.25, plank.body.getMass());
 
         const dy = plank.restY - pos.y;
-        const deflection = Math.abs(dy);
-        if (deflection > maxDeflection) maxDeflection = deflection;
-
         // Progressive cable tension: soft flex under normal load (~0.4-0.8m sag), firm stop against slam.
         const kSoft = dy < 0 ? 80 : 175;
         const extra = dy > 0.62 ? (dy - 0.62) * 480 : 0;
@@ -329,7 +406,7 @@ export class TerrainPhysicsManager {
         const forceX = (dx * 22 - vel.x * 5) * mass;
 
         if (Number.isFinite(forceX) && Number.isFinite(forceY)) {
-          plank.body.applyForceToCenter(new Vec2(forceX, forceY), true);
+          plank.body.applyForceToCenter(new Vec2(forceX, forceY), near);
         }
       }
       bridge.stress = clamp(maxDeflection / 0.85, 0, 1);

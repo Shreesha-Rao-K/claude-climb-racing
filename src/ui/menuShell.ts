@@ -1,5 +1,6 @@
 import type { SaveData, StageId, VehicleId } from '../core/types';
 import { PAINTS_BY_ID } from '../data/customization';
+import { countClaimableMissions } from '../game/progression';
 import { formatSpacedNumber, ICONS, vehicleMiniSvg } from './icons';
 
 export type MenuTab = 'shop' | 'stage' | 'vehicle' | 'tune';
@@ -20,16 +21,6 @@ export interface MenuShellHandles {
   updateHeader: (save: SaveData, activeTab: MenuTab) => void;
   show: () => void;
   hide: () => void;
-}
-
-function countClaimableMissions(save: SaveData): number {
-  let count = 0;
-  for (const m of save.missions.missions) {
-    if (!m.claimed && m.progress >= m.target) count++;
-  }
-  const allClaimed = save.missions.missions.every((m) => m.claimed);
-  if (allClaimed && !save.missions.toolboxClaimed) count++;
-  return count;
 }
 
 export function createMenuShell(callbacks: MenuShellCallbacks): MenuShellHandles {
@@ -83,22 +74,24 @@ export function createMenuShell(callbacks: MenuShellCallbacks): MenuShellHandles
     <main class="hcr-menu-center js-menu-center"></main>
 
     <nav class="hcr-bottombar" aria-label="Main Menu Tabs">
-      <button type="button" class="hcr-tab-btn outlined js-tab" data-tab="shop">
-        <span class="hcr-tab-float-ico">${ICONS.tabShop}</span>
-        <span>SHOP</span>
-      </button>
-      <button type="button" class="hcr-tab-btn outlined js-tab" data-tab="stage">
-        <span class="hcr-tab-float-ico js-stage-tab-ico">${ICONS.tabStage}</span>
-        <span>STAGE</span>
-      </button>
-      <button type="button" class="hcr-tab-btn outlined js-tab active" data-tab="vehicle">
-        <span class="hcr-tab-float-ico wide js-vehicle-tab-ico">${vehicleMiniSvg('hill_climber')}</span>
-        <span>VEHICLE</span>
-      </button>
-      <button type="button" class="hcr-tab-btn outlined js-tab" data-tab="tune">
-        <span class="hcr-tab-float-ico">${ICONS.wrench}</span>
-        <span>TUNE</span>
-      </button>
+      <div class="hcr-bottombar-tabs" role="tablist" aria-label="Garage sections">
+        <button type="button" class="hcr-tab-btn outlined js-tab" role="tab" data-tab="shop" aria-selected="false">
+          <span class="hcr-tab-float-ico">${ICONS.tabShop}</span>
+          <span>SHOP</span>
+        </button>
+        <button type="button" class="hcr-tab-btn outlined js-tab" role="tab" data-tab="stage" aria-selected="false">
+          <span class="hcr-tab-float-ico js-stage-tab-ico">${ICONS.tabStage}</span>
+          <span>STAGE</span>
+        </button>
+        <button type="button" class="hcr-tab-btn outlined js-tab active" role="tab" data-tab="vehicle" aria-selected="true" aria-current="page">
+          <span class="hcr-tab-float-ico wide js-vehicle-tab-ico">${vehicleMiniSvg('hill_climber')}</span>
+          <span>VEHICLE</span>
+        </button>
+        <button type="button" class="hcr-tab-btn outlined js-tab" role="tab" data-tab="tune" aria-selected="false">
+          <span class="hcr-tab-float-ico">${ICONS.wrench}</span>
+          <span>TUNE</span>
+        </button>
+      </div>
       <button type="button" class="hcr-tab-btn start-btn outlined js-btn-start">
         <span class="hcr-tab-float-ico">${ICONS.playTri}</span>
         <span>START</span>
@@ -146,20 +139,30 @@ export function createMenuShell(callbacks: MenuShellCallbacks): MenuShellHandles
     }
 
     const vId: VehicleId = save.selectedVehicle;
-    const paintHex = PAINTS_BY_ID[save.custom.equipped.paint[vId]]?.primary ?? '#e02f26';
-    const key = `${vId}:${paintHex}`;
+    const paintId = save.custom.equipped.paint[vId];
+    const paintCustom = Boolean(save.custom.equipped.paintCustomized?.[vId]);
+    const paintHex = paintCustom ? PAINTS_BY_ID[paintId]?.primary : undefined;
+    const key = `${vId}:${paintCustom ? paintId : 'factory'}:${paintHex ?? ''}`;
     if (key !== lastVehicleKey) {
       lastVehicleKey = key;
       vehicleTabIco.innerHTML = vehicleMiniSvg(vId, paintHex);
     }
 
-    // Subtle visual highlight on stage tab title attribute
     const stageId: StageId = save.selectedStage;
     const stageTab = tabButtons.find((b) => b.dataset.tab === 'stage');
     if (stageTab) stageTab.setAttribute('aria-label', `STAGE (${stageId})`);
+    const vehicleTab = tabButtons.find((b) => b.dataset.tab === 'vehicle');
+    if (vehicleTab) vehicleTab.setAttribute('aria-label', `VEHICLE (${vId})`);
 
     for (const btn of tabButtons) {
-      btn.classList.toggle('active', btn.dataset.tab === activeTab);
+      const isActive = btn.dataset.tab === activeTab;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-selected', String(isActive));
+      if (isActive) {
+        btn.setAttribute('aria-current', 'page');
+      } else {
+        btn.removeAttribute('aria-current');
+      }
     }
   }
 

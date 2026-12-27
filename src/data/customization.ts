@@ -13,7 +13,7 @@ export const PAINT_LIST: PaintItemDef[] = [
   {
     id: 'classic_red',
     name: 'CLASSIC RED',
-    description: 'Factory finish straight out of the Hill Climb garage.',
+    description: 'Factory finish straight out of the Claude Climb garage.',
     paintCost: 0,
     primary: '#e02f26',
     secondary: '#a81e18',

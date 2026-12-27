@@ -183,6 +183,14 @@ export const VEHICLE_LIST: VehicleDef[] = [
     enginePitchBase: 142,
     engineTone: 'bike',
     bodyAccent: '#1ca6f2',
+    factoryLook: {
+      paint: {
+        primary: '#24aee8',
+        secondary: '#1273a8',
+        accent: '#182433',
+        stripe: '#e8f7ff',
+      },
+    },
     upgrades: [
       {
         key: 'engine',
@@ -266,6 +274,15 @@ export const VEHICLE_LIST: VehicleDef[] = [
     enginePitchBase: 52,
     engineTone: 'vintage',
     bodyAccent: '#1e7a44',
+    factoryLook: {
+      paint: {
+        primary: '#1f6f42',
+        secondary: '#124628',
+        accent: '#1d221f',
+        stripe: '#d4af37',
+      },
+      driverHatStyle: 'top_hat',
+    },
     upgrades: [
       {
         key: 'engine',
@@ -349,14 +366,17 @@ export const VEHICLES_BY_ID: Record<VehicleId, VehicleDef> = VEHICLE_LIST.reduce
 );
 
 export function getUpgradeCost(vehicleId: VehicleId, slotIndex: 0 | 1 | 2 | 3, currentLevel: number): number | null {
+  if (!Number.isFinite(currentLevel) || currentLevel < 1) return null;
   const def = VEHICLES_BY_ID[vehicleId];
-  const upg = def.upgrades[slotIndex];
-  if (currentLevel >= upg.maxLevel) return null;
-  const idx = Math.max(0, currentLevel - 1);
-  return upg.costs[idx] ?? null;
+  const upg = def?.upgrades[slotIndex];
+  if (!upg) return null;
+  const level = Math.floor(currentLevel);
+  if (level >= upg.maxLevel) return null;
+  return upg.costs[level - 1] ?? null;
 }
 
 export function isVehicleMaxed(vehicleId: VehicleId, levels: [number, number, number, number]): boolean {
   const def = VEHICLES_BY_ID[vehicleId];
-  return def.maxLevels.every((max, i) => levels[i] >= max);
+  if (!def) return false;
+  return def.upgrades.every((upg, i) => levels[i] >= upg.maxLevel);
 }

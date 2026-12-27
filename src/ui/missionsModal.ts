@@ -1,4 +1,6 @@
 import type { RewardBundle, SaveData } from '../core/types';
+import { canClaimToolbox } from '../game/progression';
+import { escapeHtml, trapFocus, type ModalHandle } from './dom';
 import { formatSpacedNumber, ICONS } from './icons';
 
 export interface MissionsModalCallbacks {
@@ -20,10 +22,13 @@ export function showToolboxReveal(
   host: HTMLElement,
   reward: RewardBundle,
   onDone?: () => void
-): HTMLElement {
+): ModalHandle {
   const overlay = document.createElement('div');
   overlay.className = 'hcr-toolbox-overlay';
   overlay.setAttribute('data-modal', 'toolbox-reveal');
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', 'Toolbox Reward');
 
   const lines: string[] = [];
   if (reward.coins > 0) lines.push(`+${formatSpacedNumber(reward.coins)} COINS`);
@@ -39,14 +44,20 @@ export function showToolboxReveal(
           ${reward.gems > 0 ? `<span class="mini-ico">${ICONS.gemCluster}</span>` : ''}
           ${reward.paintTokens > 0 ? `<span class="mini-ico">${ICONS.paint}</span>` : ''}
         </div>
-        ${lines.map((line) => `<div class="hcr-toolbox-loot-text">${line}</div>`).join('')}
+        ${lines.map((line) => `<div class="hcr-toolbox-loot-text">${escapeHtml(line)}</div>`).join('')}
       </div>
       ${ICONS.toolbox}
       <button type="button" class="hcr-btn green js-collect">AWESOME!</button>
     </div>
   `;
 
+  let closed = false;
+  let releaseFocus = () => {};
+
   const close = () => {
+    if (closed) return;
+    closed = true;
+    releaseFocus();
     overlay.remove();
     onDone?.();
   };
@@ -57,42 +68,46 @@ export function showToolboxReveal(
   overlay.querySelector('.js-collect')!.addEventListener('click', close);
 
   host.appendChild(overlay);
-  return overlay;
+  releaseFocus = trapFocus(overlay);
+  return { el: overlay, close };
 }
 
 export function openMissionsModal(
   host: HTMLElement,
   getSave: () => SaveData,
   callbacks: MissionsModalCallbacks
-): HTMLElement {
+): ModalHandle {
   const backdrop = document.createElement('div');
   backdrop.className = 'hcr-modal-backdrop';
   backdrop.setAttribute('data-modal', 'daily-missions');
 
   let timerHandle = 0;
+  let closed = false;
+  let releaseFocus = () => {};
+  let activeReveal: ModalHandle | null = null;
 
   const render = () => {
+    if (closed) return;
     const save = getSave();
     const ms = save.missions;
-    const allClaimed = ms.missions.every((m) => m.claimed);
-    const toolboxReady = allClaimed && !ms.toolboxClaimed;
+    const toolboxReady = canClaimToolbox(save);
 
-    const firstTwo = ms.missions.slice(0, 3);
-    const missionCardsHtml = firstTwo
+    const dailyCards = ms.missions.slice(0, 3);
+    const missionCardsHtml = dailyCards
       .map((m) => {
         const pct = Math.min(100, (m.progress / Math.max(1, m.target)) * 100);
         const ready = !m.claimed && m.progress >= m.target;
         return `
-          <div class="hcr-mission-card" data-mission-id="${m.id}">
-            <div class="hcr-mission-title">${m.title}</div>
+          <div class="hcr-mission-card" data-mission-id="${escapeHtml(m.id)}">
+            <div class="hcr-mission-title">${escapeHtml(m.title)}</div>
             ${
               m.claimed
                 ? `<div class="hcr-btn green" style="pointer-events:none;">CLAIMED</div>`
                 : ready
-                  ? `<button type="button" class="hcr-btn gold js-claim-mission" data-claim-id="${m.id}">CLAIM!</button>`
+                  ? `<button type="button" class="hcr-btn gold js-claim-mission" data-claim-id="${escapeHtml(m.id)}">CLAIM!</button>`
                   : `<div class="hcr-mission-progress">
                        <div class="hcr-mission-progress-fill" style="width:${pct.toFixed(1)}%"></div>
-                       <span class="hcr-mission-progress-text">${Math.floor(m.progress)} / ${m.target}</span>
+                       <span class="hcr-mission-progress-text">${Math.floor(m.progress)} / ${escapeHtml(m.target)}</span>
                      </div>`
             }
           </div>
@@ -103,19 +118,19 @@ export function openMissionsModal(
     const bonus = ms.toolboxReward;
     const rewardCardHtml = `
       <div class="hcr-mission-card reward-card" data-mission-reward-card>
-        <div class="hcr-mission-title">${ms.difficulty}</div>
+        <div class="hcr-mission-title">${escapeHtml(ms.difficulty)}</div>
         <div class="hcr-reward-rows">
           <div class="hcr-reward-line">
             <span class="mini-ico">${ICONS.coinStack}</span>
-            <span>${formatSpacedNumber(bonus.coins)}</span>
+            <span>${escapeHtml(formatSpacedNumber(bonus.coins))}</span>
           </div>
           <div class="hcr-reward-line">
             <span class="mini-ico">${ICONS.gemCluster}</span>
-            <span>${formatSpacedNumber(bonus.gems)}</span>
+            <span>${escapeHtml(formatSpacedNumber(bonus.gems))}</span>
           </div>
           <div class="hcr-reward-line">
             <span class="mini-ico">${ICONS.paint}</span>
-            <span>${formatSpacedNumber(bonus.paintTokens)}</span>
+            <span>${escapeHtml(formatSpacedNumber(bonus.paintTokens))}</span>
           </div>
         </div>
         ${
@@ -139,7 +154,7 @@ export function openMissionsModal(
             Complete Missions, Earn Prizes
             <span class="hcr-missions-timer">Time Until Refresh <strong class="js-timer">${formatCountdown(ms.refreshAt - Date.now())}</strong></span>
           </div>
-          <div class="hcr-missions-cards" style="grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));">
+          <div class="hcr-missions-cards">
             ${missionCardsHtml}
             ${rewardCardHtml}
           </div>
@@ -151,28 +166,49 @@ export function openMissionsModal(
 
     backdrop.querySelectorAll('.js-claim-mission').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const id = (btn as HTMLElement).dataset.claimId;
-        if (!id) return;
+        const el = btn as HTMLButtonElement;
+        const id = el.dataset.claimId;
+        if (!id || el.disabled) return;
+        el.disabled = true;
         const reward = callbacks.onClaimMission(id);
         if (reward) {
-          showToolboxReveal(host, reward, () => render());
+          activeReveal?.close();
+          activeReveal = showToolboxReveal(host, reward, () => {
+            activeReveal = null;
+            render();
+          });
+        } else {
+          el.disabled = false;
         }
       });
     });
 
-    const boxBtn = backdrop.querySelector('.js-claim-toolbox');
+    const boxBtn = backdrop.querySelector('.js-claim-toolbox') as HTMLButtonElement | null;
     if (boxBtn) {
       boxBtn.addEventListener('click', () => {
+        if (boxBtn.disabled) return;
+        boxBtn.disabled = true;
         const reward = callbacks.onClaimToolbox();
         if (reward) {
-          showToolboxReveal(host, reward, () => render());
+          activeReveal?.close();
+          activeReveal = showToolboxReveal(host, reward, () => {
+            activeReveal = null;
+            render();
+          });
+        } else {
+          boxBtn.disabled = false;
         }
       });
     }
   };
 
   const close = () => {
+    if (closed) return;
+    closed = true;
     window.clearInterval(timerHandle);
+    activeReveal?.close();
+    activeReveal = null;
+    releaseFocus();
     backdrop.remove();
     callbacks.onClose();
   };
@@ -183,11 +219,16 @@ export function openMissionsModal(
 
   render();
   host.appendChild(backdrop);
+  releaseFocus = trapFocus(backdrop);
 
   timerHandle = window.setInterval(() => {
+    if (closed || !backdrop.isConnected) {
+      window.clearInterval(timerHandle);
+      return;
+    }
     const el = backdrop.querySelector('.js-timer');
     if (el) el.textContent = formatCountdown(getSave().missions.refreshAt - Date.now());
   }, 1000);
 
-  return backdrop;
+  return { el: backdrop, close };
 }

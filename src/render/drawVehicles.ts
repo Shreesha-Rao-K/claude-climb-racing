@@ -30,17 +30,22 @@ export function drawVehicle(ctx: CanvasRenderingContext2D, v: VehicleRenderState
   const driver: DriverSkinDef = DRIVER_SKINS_BY_ID[v.driverSkin] ?? DRIVER_SKINS_BY_ID.newton_bill;
   const halfBase = def.physics.wheelBase * 0.5;
 
-  // Automobile keeps its iconic vintage emerald carriage finish when on default paint
-  const effectivePaint: PaintItemDef =
-    v.id === 'automobile' && v.paint === 'classic_red'
-      ? {
-          ...paint,
-          primary: '#1f6f42',
-          secondary: '#124628',
-          accent: '#c99b2a',
-          stripe: '#e8c456',
-        }
-      : paint;
+  // Honor factory look ONLY when uncustomized on default selection; explicit Classic Red / Newton Bill always win!
+  const factoryPaint =
+    !v.paintCustomized && v.paint === 'classic_red' ? def.factoryLook?.paint : undefined;
+  const effectivePaint: PaintItemDef = factoryPaint
+    ? {
+        ...paint,
+        primary: factoryPaint.primary,
+        secondary: factoryPaint.secondary,
+        accent: factoryPaint.accent,
+        stripe: factoryPaint.stripe,
+      }
+    : paint;
+  const effectiveHatStyle: DriverSkinDef['hatStyle'] =
+    !v.driverCustomized && v.driverSkin === 'newton_bill' && def.factoryLook?.driverHatStyle
+      ? def.factoryLook.driverHatStyle
+      : driver.hatStyle;
 
   // Chassis world-space anchor converter
   const cos = Math.cos(v.angle);
@@ -96,14 +101,17 @@ export function drawVehicle(ctx: CanvasRenderingContext2D, v: VehicleRenderState
   } else if (v.id === 'automobile') {
     drawAutomobileCanopyAndSeat(ctx, effectivePaint);
     if (v.pet !== 'none') {
-      drawPet(ctx, v.pet, def.physics.petOffsetX, def.physics.petOffsetY + v.petBob, v.petAngle, 0.85, time);
+      // Place pet cleanly on the rear carriage deck behind the driver (avoids blocking steering arm/face)
+      const petX = def.physics.petOffsetX > 0.2 ? -0.94 : def.physics.petOffsetX;
+      const petY = def.physics.petOffsetX > 0.2 ? -0.6 : def.physics.petOffsetY;
+      drawPet(ctx, v.pet, petX, petY + v.petBob, v.petAngle, 0.85, time);
     }
     drawDriverTorso(ctx, driver, -0.26, -0.66, 0.58, -0.48, v.id);
   } else {
     // Motocross bike draws chassis first, then rider & pet on top of seat!
     drawMotocrossChassis(ctx, effectivePaint);
     if (v.pet !== 'none') {
-      drawPet(ctx, v.pet, def.physics.petOffsetX, def.physics.petOffsetY + v.petBob, v.petAngle, 0.82, time);
+      drawPet(ctx, v.pet, def.physics.petOffsetX, def.physics.petOffsetY - 0.14 + v.petBob, v.petAngle, 0.82, time);
     }
     drawDriverTorso(ctx, driver, -0.14, -0.42, 0.54, -0.58, v.id);
   }
@@ -117,7 +125,7 @@ export function drawVehicle(ctx: CanvasRenderingContext2D, v: VehicleRenderState
     v.head.angle,
     Math.max(0.32, v.head.radius),
     driver,
-    v.id === 'automobile' && v.driverSkin === 'newton_bill' ? 'top_hat' : driver.hatStyle,
+    effectiveHatStyle,
     v.head.snapped
   );
 
@@ -621,18 +629,24 @@ function drawSuperHillClimberOuterBody(ctx: CanvasRenderingContext2D, paint: Pai
   ctx.fillStyle = paint.stripe;
   ctx.fillRect(-1.62, 0.03, 3.24, 0.06);
 
-  // Heavy flared fender arches
-  ctx.fillStyle = '#262b33';
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 0.07;
+  // Heavy flared fender arches with crisp outer INK stroke
+  ctx.lineCap = 'round';
   ctx.beginPath();
   ctx.arc(-1.26, 0.62, 0.72, Math.PI * 1.08, Math.PI * 1.88);
-  ctx.lineWidth = 0.18;
-  ctx.strokeStyle = '#20242a';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 0.25;
+  ctx.stroke();
+  ctx.strokeStyle = '#262b33';
+  ctx.lineWidth = 0.14;
   ctx.stroke();
 
   ctx.beginPath();
   ctx.arc(1.26, 0.62, 0.72, Math.PI * 1.12, Math.PI * 1.92);
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 0.25;
+  ctx.stroke();
+  ctx.strokeStyle = '#262b33';
+  ctx.lineWidth = 0.14;
   ctx.stroke();
 
   // Front steel bull-bar bumper
@@ -663,8 +677,8 @@ function drawSuperHillClimberOuterBody(ctx: CanvasRenderingContext2D, paint: Pai
 }
 
 function drawMotocrossChassis(ctx: CanvasRenderingContext2D, paint: PaintItemDef): void {
-  // Default classic sky-blue motocross bike matching 16_super_hc_menu.jpg if on default paint
-  const bodyCol = paint.id === 'classic_red' ? '#24aee8' : paint.primary;
+  // effectivePaint already applies factory sky-blue when uncustomized, or exact selected paint
+  const bodyCol = paint.primary;
   const darkCol = shadeColor(bodyCol, -0.28);
 
   ctx.save();
@@ -1071,7 +1085,7 @@ function drawDriverHead(
     ctx.strokeStyle = '#f2f7fc';
     ctx.lineWidth = r * 0.28;
     ctx.beginPath();
-    ctx.arc(0.02, -0.02, r * 0.86, -Math.PI * 0.55, Math.PI * 0.52);
+    ctx.arc(r * 0.02, -r * 0.02, r * 0.86, -Math.PI * 0.55, Math.PI * 0.52);
     ctx.stroke();
   } else if (hatStyle === 'space') {
     // Spherical lunar flight helmet + gold visor
@@ -1294,7 +1308,9 @@ export function drawPet(
 export interface VehiclePreviewOptions {
   vehicleId: VehicleId;
   paint?: PaintId;
+  paintCustomized?: boolean;
   driverSkin?: DriverSkinId;
+  driverCustomized?: boolean;
   pet?: PetId;
   time?: number;
   background?: 'countryside' | 'garage' | 'transparent';
@@ -1316,6 +1332,7 @@ export function drawVehiclePreview(
   const time = opts.time ?? 0;
   const def = VEHICLES_BY_ID[opts.vehicleId];
   const bg = opts.background ?? 'transparent';
+  const pal = opts.palette;
   const bounceY = opts.bounce ? Math.sin(time * 3.8) * 0.045 : 0;
   const tilt = opts.bounce ? Math.sin(time * 2.1) * 0.018 : 0;
 
@@ -1324,19 +1341,26 @@ export function drawVehiclePreview(
 
   if (bg === 'countryside') {
     const sky = ctx.createLinearGradient(0, 0, 0, h);
-    sky.addColorStop(0, '#72e3ff');
-    sky.addColorStop(0.8, '#c8f8ff');
-    sky.addColorStop(1, '#c8f8ff');
+    sky.addColorStop(0, pal?.skyTop ?? '#72e3ff');
+    sky.addColorStop(0.8, pal?.skyBottom ?? '#c8f8ff');
+    sky.addColorStop(1, pal?.skyBottom ?? '#c8f8ff');
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, w, h);
 
-    // Ground strip
+    // Ground strip matching selected stage palette when provided
     const groundY = h * 0.84;
-    ctx.fillStyle = '#62482f';
+    const soilGrad = ctx.createLinearGradient(0, groundY, 0, h);
+    soilGrad.addColorStop(0, pal?.soilTop ?? '#7a5e42');
+    soilGrad.addColorStop(1, pal?.soilBottom ?? '#4a3726');
+    ctx.fillStyle = soilGrad;
     ctx.fillRect(0, groundY, w, h - groundY);
-    ctx.fillStyle = '#92e32d';
+
+    const grassGrad = ctx.createLinearGradient(0, groundY - 5, 0, groundY + 7);
+    grassGrad.addColorStop(0, pal?.grassTop ?? '#92e32d');
+    grassGrad.addColorStop(1, pal?.grassBottom ?? '#58b121');
+    ctx.fillStyle = grassGrad;
     ctx.fillRect(0, groundY - 5, w, 12);
-    ctx.strokeStyle = INK;
+    ctx.strokeStyle = pal?.grassOutline ?? INK;
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(0, groundY - 5);
@@ -1344,7 +1368,7 @@ export function drawVehiclePreview(
     ctx.stroke();
 
     // Small iconic grass tuft sprigs
-    ctx.fillStyle = '#7dd424';
+    ctx.fillStyle = pal?.grassTuft ?? '#7dd424';
     for (const tx of [w * 0.12, w * 0.34, w * 0.76, w * 0.9]) {
       ctx.beginPath();
       ctx.moveTo(tx - 8, groundY - 4);
@@ -1370,7 +1394,8 @@ export function drawVehiclePreview(
   const halfBase = def.physics.wheelBase * 0.5;
   const groundAnchorY = bg === 'countryside' ? h * 0.84 - 4 : h * 0.78;
   const wheelYWorld = def.physics.wheelRadius;
-  const chassisY = groundAnchorY - (wheelYWorld + def.physics.frontWheelOffsetY + bounceY) * fitScale;
+  // Keep wheel origin anchored strictly on ground so bounceY compresses the suspension springs instead of floating tires!
+  const chassisY = groundAnchorY - (wheelYWorld + def.physics.frontWheelOffsetY) * fitScale;
   const centerX = w * 0.49;
 
   // Soft grounded shadow ellipse
@@ -1385,10 +1410,10 @@ export function drawVehiclePreview(
 
   const antennaNodes = def.physics.hasAntenna
     ? [
-        { x: def.physics.antennaAnchorX, y: def.physics.antennaAnchorY },
-        { x: def.physics.antennaAnchorX - 0.14, y: def.physics.antennaAnchorY - 0.48 },
-        { x: def.physics.antennaAnchorX - 0.34 + Math.sin(time * 5.2) * 0.06, y: def.physics.antennaAnchorY - 1.02 },
-        { x: def.physics.antennaAnchorX - 0.56 + Math.sin(time * 5.2 - 0.8) * 0.12, y: def.physics.antennaAnchorY - 1.56 },
+        { x: def.physics.antennaAnchorX, y: def.physics.antennaAnchorY + bounceY },
+        { x: def.physics.antennaAnchorX - 0.14, y: def.physics.antennaAnchorY - 0.48 + bounceY },
+        { x: def.physics.antennaAnchorX - 0.34 + Math.sin(time * 5.2) * 0.06, y: def.physics.antennaAnchorY - 1.02 + bounceY * 0.7 },
+        { x: def.physics.antennaAnchorX - 0.56 + Math.sin(time * 5.2 - 0.8) * 0.12, y: def.physics.antennaAnchorY - 1.56 + bounceY * 0.4 },
       ]
     : [];
 
@@ -1418,7 +1443,7 @@ export function drawVehiclePreview(
     },
     head: {
       x: def.physics.headOffsetX + (opts.bounce ? Math.sin(time * 3.8) * 0.02 : 0),
-      y: def.physics.headOffsetY + bounceY * 1.35 + lerp(0, 0.24, opts.vehicleId === 'motocross_bike' ? 0.35 : 0.65),
+      y: def.physics.headOffsetY + bounceY * 1.15 + lerp(0, 0.24, opts.vehicleId === 'motocross_bike' ? 0.35 : 0.65),
       angle: tilt * 1.5,
       radius: def.physics.headRadius,
       snapped: false,
@@ -1427,7 +1452,9 @@ export function drawVehiclePreview(
     petBob: Math.sin(time * 5.5) * 0.03,
     petAngle: Math.sin(time * 3.1) * 0.05,
     paint: opts.paint ?? 'classic_red',
+    paintCustomized: opts.paintCustomized,
     driverSkin: opts.driverSkin ?? 'newton_bill',
+    driverCustomized: opts.driverCustomized,
     pet: opts.pet ?? 'none',
     nitroActive: false,
     parachuteActive: false,

@@ -143,6 +143,10 @@ export interface CustomSelection {
   driver: DriverSkinId;
   pet: PetId;
   pedal: PedalSkinId;
+  /** True once player explicitly applies a paint in Customize (distinguishes factory default vs explicit classic_red). */
+  paintCustomized?: Partial<Record<VehicleId, boolean>>;
+  /** True once player explicitly applies a driver skin in Customize (distinguishes factory default vs explicit newton_bill). */
+  driverCustomized?: boolean;
 }
 
 export interface CustomInventory {
@@ -252,6 +256,16 @@ export interface VehiclePhysicsSpec {
   fuelBurnRate: number;
 }
 
+export interface VehicleFactoryLook {
+  paint?: {
+    primary: string;
+    secondary: string;
+    accent: string;
+    stripe: string;
+  };
+  driverHatStyle?: 'cap' | 'helmet' | 'top_hat' | 'parka' | 'space';
+}
+
 export interface VehicleDef {
   id: VehicleId;
   name: string;
@@ -265,6 +279,7 @@ export interface VehicleDef {
   enginePitchBase: number;
   engineTone: 'jeep' | 'super' | 'bike' | 'vintage';
   bodyAccent: string;
+  factoryLook?: VehicleFactoryLook;
 }
 
 export interface StagePalette {
@@ -288,6 +303,12 @@ export interface StagePalette {
   dustColor: string;
 }
 
+export interface BridgeConfig {
+  startDist: number;
+  intervalMin: number;
+  intervalMax: number;
+}
+
 export interface StageDef {
   id: StageId;
   name: string;
@@ -297,6 +318,9 @@ export interface StageDef {
   gravity: number;
   friction: number;
   hasBridges: boolean;
+  /** Defined only when hasBridges is true. */
+  bridgeConfig?: BridgeConfig;
+  /** Compatibility fields (Infinity when hasBridges is false). */
   bridgeStartDist: number;
   bridgeIntervalMin: number;
   bridgeIntervalMax: number;
@@ -505,6 +529,8 @@ export interface VehicleRenderState {
   paint: PaintId;
   driverSkin: DriverSkinId;
   pet: PetId;
+  paintCustomized?: boolean;
+  driverCustomized?: boolean;
   nitroActive: boolean;
   parachuteActive: boolean;
   rpmNorm: number;
@@ -518,6 +544,7 @@ export interface StuntSummary {
   backflips: number;
   neckFlips: number;
   maxAirTime: number;
+  totalAirTime: number;
   bonusCoins: number;
 }
 

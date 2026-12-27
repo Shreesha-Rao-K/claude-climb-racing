@@ -161,7 +161,7 @@ export class ItemManager {
     let bestDist = Infinity;
     for (const item of this.items) {
       if (item.type !== 'fuel' || item.collected) continue;
-      if (item.x >= vehicleX - 1.2) {
+      if (item.x >= vehicleX + 0.25) {
         const d = Math.max(0, item.x - vehicleX);
         if (d < bestDist) bestDist = d;
       }
